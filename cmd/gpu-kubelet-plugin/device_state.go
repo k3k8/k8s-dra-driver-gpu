@@ -17,9 +17,12 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"sync"
 
 	resourceapi "k8s.io/api/resource/v1"
@@ -30,6 +33,7 @@ import (
 	cdiapi "tags.cncf.io/container-device-interface/pkg/cdi"
 
 	configapi "github.com/NVIDIA/k8s-dra-driver-gpu/api/nvidia.com/resource/v1beta1"
+	"github.com/NVIDIA/k8s-dra-driver-gpu/internal/shelf"
 	"github.com/NVIDIA/k8s-dra-driver-gpu/pkg/featuregates"
 )
 
@@ -169,6 +173,12 @@ func (s *DeviceState) Prepare(ctx context.Context, claim *resourceapi.ResourceCl
 		return preparedClaim.PreparedDevices.GetDevices(), nil
 	}
 
+	if featuregates.Enabled(featuregates.GPUMemoryLimits) {
+		if err := s.checkOvercommit(checkpoint, claim); err != nil {
+			klog.Warningf("GPU memory limits (log only): claim %s/%s: %v", claim.Namespace, claim.Name, err)
+		}
+	}
+
 	err = s.updateCheckpoint(func(checkpoint *Checkpoint) {
 		checkpoint.V2.PreparedClaims[claimUID] = PreparedClaim{
 			CheckpointState: ClaimCheckpointStatePrepareStarted,
@@ -272,6 +282,67 @@ func (s *DeviceState) Unprepare(ctx context.Context, claimUID string) error {
 	return nil
 }
 
+// AdvertisedDevices returns the devices to publish.
+//
+// The scheduler picks the first device that fits, in the order in which they are
+// published. Devices of smaller GPUs come first, to keep the larger GPUs free for
+// those who need them. This is about the memory that the GPU physically has, so
+// that the order does not depend on how much of it is advertised.
+func (s *DeviceState) AdvertisedDevices() []resourceapi.Device {
+	s.Lock()
+	defer s.Unlock()
+
+	allocatables := slices.SortedFunc(maps.Values(s.allocatable), func(a, b *AllocatableDevice) int {
+		return cmp.Or(
+			cmp.Compare(a.PhysicalMemoryBytes(), b.PhysicalMemoryBytes()),
+			strings.Compare(a.CanonicalName(), b.CanonicalName()),
+		)
+	})
+
+	var devices []resourceapi.Device
+	for _, allocatable := range allocatables {
+		// VFIO devices have no health status.
+		if featuregates.Enabled(featuregates.NVMLDeviceHealthCheck) && allocatable.Type() != VfioDeviceType && !allocatable.IsHealthy() {
+			klog.Warningf("Device: %s is unhealthy, not adding it to ResourceSlice", allocatable.UUID())
+			continue
+		}
+		device := allocatable.GetDevice()
+		devices = append(devices, device)
+		if viewsEnabled() && allocatable.Type() == GpuDeviceType {
+			devices = append(devices, shelf.View(device))
+		}
+	}
+	return devices
+}
+
+// getAllocatable returns the allocatable device behind the advertised device
+// `name`. For a view this is the GPU that the view belongs to.
+func (s *DeviceState) getAllocatable(name string) (*AllocatableDevice, bool) {
+	if allocatable, ok := s.allocatable[name]; ok {
+		return allocatable, true
+	}
+	if !viewsEnabled() {
+		return nil, false
+	}
+	gpuName, ok := shelf.ParseViewName(name)
+	if !ok {
+		return nil, false
+	}
+	allocatable, ok := s.allocatable[gpuName]
+	if !ok || allocatable.Type() != GpuDeviceType {
+		return nil, false
+	}
+	return allocatable, true
+}
+
+// viewsEnabled returns true if GPUs are additionally advertised as views.
+//
+// With PassthroughSupport, a GPU can be taken away from the NVIDIA driver at any
+// time. That contradicts a device that any number of pods can hold on to.
+func viewsEnabled() bool {
+	return featuregates.Enabled(featuregates.GPUShelves) && !featuregates.Enabled(featuregates.PassthroughSupport)
+}
+
 func (s *DeviceState) createCheckpoint(cp *Checkpoint) error {
 	return s.checkpointManager.CreateCheckpoint(DriverPluginCheckpointFileBasename, cp)
 }
@@ -339,10 +410,11 @@ func (s *DeviceState) prepareDevices(ctx context.Context, claim *resourceapi.Res
 		if result.Driver != DriverName {
 			continue
 		}
-		device, exists := s.allocatable[result.Device]
+		device, exists := s.getAllocatable(result.Device)
 		if !exists {
 			return nil, fmt.Errorf("requested device is not allocatable: %v", result.Device)
 		}
+		_, isView := shelf.ParseViewName(result.Device)
 		// only proceed with config mapping if device is healthy.
 		if featuregates.Enabled(featuregates.NVMLDeviceHealthCheck) {
 			if !device.IsHealthy() {
@@ -351,8 +423,12 @@ func (s *DeviceState) prepareDevices(ctx context.Context, claim *resourceapi.Res
 		}
 		for _, c := range slices.Backward(configs) {
 			if slices.Contains(c.Requests, result.Request) {
-				if _, ok := c.Config.(*configapi.GpuConfig); ok && device.Type() != GpuDeviceType {
+				gpuConfig, ok := c.Config.(*configapi.GpuConfig)
+				if ok && device.Type() != GpuDeviceType {
 					return nil, fmt.Errorf("cannot apply GPU config to request: %v", result.Request)
+				}
+				if ok && isView && gpuConfig.Sharing != nil {
+					return nil, fmt.Errorf("cannot apply GPU sharing config to request for a view device: %v", result.Request)
 				}
 				if _, ok := c.Config.(*configapi.MigDeviceConfig); ok && device.Type() != MigDeviceType {
 					return nil, fmt.Errorf("cannot apply MIG device config to request: %v", result.Request)
@@ -426,11 +502,16 @@ func (s *DeviceState) prepareDevices(ctx context.Context, claim *resourceapi.Res
 		}
 
 		for _, result := range results {
+			allocatable, exists := s.getAllocatable(result.Device)
+			if !exists {
+				return nil, fmt.Errorf("requested device is not allocatable: %v", result.Device)
+			}
+
 			cdiDevices := []string{}
-			if d := s.cdi.GetStandardDevice(s.allocatable[result.Device]); d != "" {
+			if d := s.cdi.GetStandardDevice(allocatable); d != "" {
 				cdiDevices = append(cdiDevices, d)
 			}
-			if d := s.cdi.GetClaimDevice(string(claim.UID), s.allocatable[result.Device], preparedDeviceGroupConfigState[c].containerEdits); d != "" {
+			if d := s.cdi.GetClaimDevice(string(claim.UID), allocatable, preparedDeviceGroupConfigState[c].containerEdits); d != "" {
 				cdiDevices = append(cdiDevices, d)
 			}
 
@@ -442,20 +523,20 @@ func (s *DeviceState) prepareDevices(ctx context.Context, claim *resourceapi.Res
 			}
 
 			var preparedDevice PreparedDevice
-			switch s.allocatable[result.Device].Type() {
+			switch allocatable.Type() {
 			case GpuDeviceType:
 				preparedDevice.Gpu = &PreparedGpu{
-					Info:   s.allocatable[result.Device].Gpu,
+					Info:   allocatable.Gpu,
 					Device: device,
 				}
 			case MigDeviceType:
 				preparedDevice.Mig = &PreparedMigDevice{
-					Info:   s.allocatable[result.Device].Mig,
+					Info:   allocatable.Mig,
 					Device: device,
 				}
 			case VfioDeviceType:
 				preparedDevice.Vfio = &PreparedVfioDevice{
-					Info:   s.allocatable[result.Device].Vfio,
+					Info:   allocatable.Vfio,
 					Device: device,
 				}
 			}
@@ -479,8 +560,9 @@ func (s *DeviceState) unprepareDevices(ctx context.Context, claimUID string, dev
 		}
 
 		// Stop any MPS control daemons started for each group of prepared devices.
+		// Their ID depends on the devices, and never covers a view.
 		if featuregates.Enabled(featuregates.MPSSupport) {
-			mpsControlDaemon := s.mpsManager.NewMpsControlDaemon(claimUID, group)
+			mpsControlDaemon := s.mpsManager.NewMpsControlDaemon(claimUID, group.Devices.WithoutViews())
 			if err := mpsControlDaemon.Stop(ctx); err != nil {
 				return fmt.Errorf("error stopping MPS control daemon: %w", err)
 			}
@@ -489,7 +571,7 @@ func (s *DeviceState) unprepareDevices(ctx context.Context, claimUID string, dev
 		// Go back to default time-slicing for all full GPUs.
 		if featuregates.Enabled(featuregates.TimeSlicingSettings) {
 			tsc := configapi.DefaultGpuConfig().Sharing.TimeSlicingConfig
-			if err := s.tsManager.SetTimeSlice(group.Devices.Gpus(), tsc); err != nil {
+			if err := s.tsManager.SetTimeSlice(group.Devices.Gpus().WithoutViews(), tsc); err != nil {
 				return fmt.Errorf("error setting timeslice for devices: %w", err)
 			}
 		}
@@ -565,6 +647,15 @@ func (s *DeviceState) applyConfig(ctx context.Context, config configapi.Interfac
 }
 
 func (s *DeviceState) applySharingConfig(ctx context.Context, config configapi.Sharing, claim *resourceapi.ResourceClaim, results []*resourceapi.DeviceRequestAllocationResult) (*DeviceConfigState, error) {
+	// A view must not change the settings of a GPU that others compute on.
+	results = slices.DeleteFunc(slices.Clone(results), func(r *resourceapi.DeviceRequestAllocationResult) bool {
+		_, isView := shelf.ParseViewName(r.Device)
+		return isView
+	})
+	if len(results) == 0 {
+		return &DeviceConfigState{}, nil
+	}
+
 	// Get the list of claim requests this config is being applied over.
 	var requests []string
 	for _, r := range results {

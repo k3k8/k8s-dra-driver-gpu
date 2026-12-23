@@ -104,8 +104,23 @@ func NewDriver(ctx context.Context, config *Config) (*driver, error) {
 		driver.wg.Add(1)
 		go func() {
 			defer driver.wg.Done()
-			driver.deviceHealthEvents(ctx, config.flags.nodeName)
+			driver.deviceHealthEvents(ctx, config)
 		}()
+	}
+
+	if featuregates.Enabled(featuregates.GPUMemoryLimits) {
+		driver.wg.Add(1)
+		go func() {
+			defer driver.wg.Done()
+			driver.monitorMemoryLimits(ctx, config)
+		}()
+	}
+
+	switch {
+	case viewsEnabled():
+		klog.Warningf("Feature gate %s is enabled: pods with only a view of a GPU are expected not to compute on it, but nothing stops them from doing so", featuregates.GPUShelves)
+	case featuregates.Enabled(featuregates.GPUShelves):
+		klog.Errorf("Feature gate %s has no effect: it cannot be combined with %s", featuregates.GPUShelves, featuregates.PassthroughSupport)
 	}
 
 	if err := driver.publishResources(ctx, config); err != nil {
@@ -216,14 +231,11 @@ func (d *driver) nodeUnprepareResource(ctx context.Context, claimNs kubeletplugi
 
 func (d *driver) publishResources(ctx context.Context, config *Config) error {
 	// Enumerate the set of GPU, MIG and VFIO devices and publish them
-	var resourceSlice resourceslice.Slice
-	for _, device := range d.state.allocatable {
-		resourceSlice.Devices = append(resourceSlice.Devices, device.GetDevice())
-	}
-
 	resources := resourceslice.DriverResources{
 		Pools: map[string]resourceslice.Pool{
-			config.flags.nodeName: {Slices: []resourceslice.Slice{resourceSlice}},
+			config.flags.nodeName: {
+				Slices: []resourceslice.Slice{{Devices: d.state.AdvertisedDevices()}},
+			},
 		},
 	}
 
@@ -234,7 +246,7 @@ func (d *driver) publishResources(ctx context.Context, config *Config) error {
 	return nil
 }
 
-func (d *driver) deviceHealthEvents(ctx context.Context, nodeName string) {
+func (d *driver) deviceHealthEvents(ctx context.Context, config *Config) {
 	klog.V(4).Info("Starting to watch for device health notifications")
 	for {
 		select {
@@ -262,23 +274,7 @@ func (d *driver) deviceHealthEvents(ctx context.Context, nodeName string) {
 			// Republish resource slice with only healthy devices
 			// There is no remediation loop right now meaning if the unhealthy device is fixed,
 			// driver needs to be restarted to publish the ResourceSlice with all devices
-			var resourceSlice resourceslice.Slice
-			for _, dev := range d.state.allocatable {
-				uuid := dev.UUID()
-				if dev.IsHealthy() {
-					klog.V(6).Infof("Device: %s is healthy, added to ResoureSlice", uuid)
-					resourceSlice.Devices = append(resourceSlice.Devices, dev.GetDevice())
-				} else {
-					klog.Warningf("Device: %s is unhealthy, will be removed from ResoureSlice", uuid)
-				}
-			}
-
 			klog.V(4).Info("Rebulishing resourceslice with healthy devices")
-			resources := resourceslice.DriverResources{
-				Pools: map[string]resourceslice.Pool{
-					nodeName: {Slices: []resourceslice.Slice{resourceSlice}},
-				},
-			}
 
 			// NOTE: We only log an error on publish failure and do not retry.
 			// If this publish fails, our in-memory health update succeeds but the
@@ -291,7 +287,7 @@ func (d *driver) deviceHealthEvents(ctx context.Context, nodeName string) {
 			// This is a temporary compromise while device taints/tolerations (KEP-5055)
 			// are available as a Beta feature. An interim improvement could be adding
 			// a retry/backoff or switch to patch updates instead of full republish.
-			if err := d.pluginhelper.PublishResources(ctx, resources); err != nil {
+			if err := d.publishResources(ctx, config); err != nil {
 				klog.Errorf("Failed to publish resources after device health status update: %v", err)
 			} else {
 				klog.V(4).Info("Successfully republished resources without unhealthy device")

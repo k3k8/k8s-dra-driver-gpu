@@ -43,6 +43,15 @@ const (
 
 	// NVMLDeviceHealthCheck allows Device Health Checking using NVML.
 	NVMLDeviceHealthCheck featuregate.Feature = "NVMLDeviceHealthCheck"
+
+	// GPUShelves allows a shared GPU to be advertised as more than one device:
+	// next to the ordinary GPU device (whose memory is accounted for), a "view"
+	// device makes the GPU visible to a pod without accounting for any memory.
+	GPUShelves featuregate.Feature = "GPUShelves"
+
+	// GPUMemoryLimits compares the GPU memory that a pod uses with the amount
+	// that its claims account for. For now, the result is only logged.
+	GPUMemoryLimits featuregate.Feature = "GPUMemoryLimits"
 )
 
 // defaultFeatureGates contains the default settings for all project-specific feature gates.
@@ -78,6 +87,20 @@ var defaultFeatureGates = map[featuregate.Feature]featuregate.VersionedSpecs{
 	},
 
 	NVMLDeviceHealthCheck: {
+		{
+			Default:    false,
+			PreRelease: featuregate.Alpha,
+			Version:    version.MajorMinor(25, 12),
+		},
+	},
+	GPUShelves: {
+		{
+			Default:    false,
+			PreRelease: featuregate.Alpha,
+			Version:    version.MajorMinor(25, 12),
+		},
+	},
+	GPUMemoryLimits: {
 		{
 			Default:    false,
 			PreRelease: featuregate.Alpha,

@@ -267,6 +267,10 @@ spec:
         - name: HEALTHCHECK_PORT
           value: {{ .Values.kubeletPlugin.containers.gpus.healthcheckPort | quote }}
         {{- end }}
+        {{- if .Values.featureGates.GPUMemoryLimits }}
+        - name: GPU_MEMORY_LIMITS_INTERVAL
+          value: {{ .Values.gpuMemoryLimits.interval | quote }}
+        {{- end }}
         {{- with .Values.kubeletPlugin.containers.gpus.env }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -281,6 +285,12 @@ spec:
         - name: driver-root
           mountPath: /driver-root
           mountPropagation: HostToContainer
+        {{- if .Values.featureGates.GPUMemoryLimits }}
+        # The NVIDIA driver identifies cgroups by their path on the host.
+        - name: host-cgroup
+          mountPath: /sys/fs/cgroup
+          readOnly: true
+        {{- end }}
         {{- if and .Values.featureGates (and (hasKey .Values.featureGates "PassthroughSupport") .Values.featureGates.PassthroughSupport) }}
         - name: host-root
           mountPath: /host-root
@@ -320,6 +330,12 @@ spec:
         hostPath:
           path: {{ .Values.nvidiaDriverRoot }}
           type: DirectoryOrCreate
+      {{- if and .Values.resources.gpus.enabled .Values.featureGates.GPUMemoryLimits }}
+      - name: host-cgroup
+        hostPath:
+          path: /sys/fs/cgroup
+          type: Directory
+      {{- end }}
       {{- if and .Values.featureGates (and (hasKey .Values.featureGates "PassthroughSupport") .Values.featureGates.PassthroughSupport) }}
       - name: host-root
         hostPath:
