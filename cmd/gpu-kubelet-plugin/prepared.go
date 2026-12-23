@@ -20,6 +20,8 @@ import (
 	"slices"
 
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
+
+	"github.com/NVIDIA/k8s-dra-driver-gpu/internal/shelf"
 )
 
 type PreparedDeviceList []PreparedDevice
@@ -82,6 +84,20 @@ func (l PreparedDeviceList) Gpus() PreparedDeviceList {
 		if device.Type() == GpuDeviceType {
 			devices = append(devices, device)
 		}
+	}
+	return devices
+}
+
+// WithoutViews returns the devices that were not prepared through a view.
+func (l PreparedDeviceList) WithoutViews() PreparedDeviceList {
+	var devices PreparedDeviceList
+	for _, device := range l {
+		if device.Type() == GpuDeviceType {
+			if _, isView := shelf.ParseViewName(device.Gpu.Device.DeviceName); isView {
+				continue
+			}
+		}
+		devices = append(devices, device)
 	}
 	return devices
 }

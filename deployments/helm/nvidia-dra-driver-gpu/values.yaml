@@ -82,6 +82,9 @@ resources:
 #   LoggingAlphaOptions: false         # Kubernetes logging alpha features
 #   LoggingBetaOptions: true           # Kubernetes logging beta features
 #   NVMLDeviceHealthCheck: false       # GPU Health Checking using NVML
+#   GPUShelves: false                  # Also advertise each full GPU as a "view" device (DeviceClass
+#                                      # view.gpu.nvidia.com): the GPU is visible to the pod, and no
+#                                      # memory is accounted for. Cannot be combined with PassthroughSupport.
 featureGates: {}
 
 # Log verbosity for all components. Zero or greater, higher number means higher
