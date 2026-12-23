@@ -150,9 +150,11 @@ const (
 // fakeLimits behaves like the NVIDIA driver: limits belong to a cgroup, and cannot
 // be lower than what is in use.
 type fakeLimits struct {
-	err    error
-	used   map[string]uint64
-	limits map[string]uint64
+	err error
+	// lostGpu is the UUID of a GPU that does not respond.
+	lostGpu string
+	used    map[string]uint64
+	limits  map[string]uint64
 }
 
 func (f *fakeLimits) WithLimits(fn func(memlimit.Limits) error) error {
@@ -163,6 +165,9 @@ func (f *fakeLimits) WithLimits(fn func(memlimit.Limits) error) error {
 }
 
 func (f *fakeLimits) Get(gpuUUID string, cgroup string) (memlimit.Usage, error) {
+	if gpuUUID == f.lostGpu {
+		return memlimit.Usage{}, nvml.ERROR_GPU_IS_LOST
+	}
 	id := filepath.Base(cgroup) + " " + gpuUUID
 	limit, ok := f.limits[id]
 	if !ok {
@@ -361,6 +366,23 @@ func TestLendingAgainAfterWithdrawal(t *testing.T) {
 	require.Equal(t, 6*gib, n.limit(podA))
 }
 
+// This happens when the pod is deleted by force. Its containers may still run.
+func TestWithdrawFromPodMissingInClaim(t *testing.T) {
+	n := newLimitsTest(t)
+	n.startPod(podA)
+	n.startPod(podB)
+	require.NoError(t, n.prepare(newMemoryClaim("view", "gpu-0-view", "", podA)))
+	require.NoError(t, n.prepare(newLoan("loan", "6Gi", podB, podA)))
+	require.NoError(t, n.memoryLimits.claims.GetIndexer().Add(newMemoryClaim("view", "gpu-0-view", "")))
+	n.setUsed(podA, 5*gib)
+
+	require.ErrorContains(t, n.unprepare("loan"), "still in use")
+	require.Equal(t, 5*gib, n.limit(podA))
+	n.setUsed(podA, 0)
+	require.NoError(t, n.unprepare("loan"))
+	require.Zero(t, n.limit(podA))
+}
+
 func TestLendingToFinishedPod(t *testing.T) {
 	n := newLimitsTest(t)
 	n.startPod(podA)
@@ -549,6 +571,22 @@ func TestEnforceWithoutSupport(t *testing.T) {
 	n.reconcile()
 	require.Len(t, n.AdvertisedDevices(), 4)
 	require.NoError(t, n.prepare(newMemoryClaim("b", "gpu-0", "6Gi", podB)))
+}
+
+func TestEnforceNextToLostGpu(t *testing.T) {
+	n := newLimitsTest(t)
+	n.reconcile()
+	n.driver.lostGpu = "GPU-b"
+	n.startPod(podA)
+	n.startPod(podB)
+	require.NoError(t, n.prepare(newMemoryClaim("a", "gpu-0", "6Gi", podA)))
+	require.Equal(t, 6*gib, n.limit(podA))
+	require.ErrorIs(t, n.prepare(newMemoryClaim("b", "gpu-1", "6Gi", podB)), nvml.ERROR_GPU_IS_LOST)
+
+	// One GPU says nothing about the others.
+	n.memoryLimits.supported.Store(false)
+	require.NoError(t, n.prepare(newMemoryClaim("c", "gpu-0", "6Gi", podB)))
+	require.Empty(t, n.AdvertisedDevices())
 }
 
 func TestWithdrawWithoutSupport(t *testing.T) {

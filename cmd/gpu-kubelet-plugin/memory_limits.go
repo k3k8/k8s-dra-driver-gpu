@@ -270,9 +270,8 @@ func writeFileAtomically(path string, data []byte) error {
 	return os.Rename(file.Name(), path)
 }
 
-// checkMemoryLimitsSupport updates [memoryLimits.supported]. An error that may be
-// temporary does not change what is known: NVML also fails while the NVIDIA driver
-// is being replaced.
+// checkMemoryLimitsSupport finds out whether the NVIDIA driver supports limits for
+// all GPUs of this node.
 func (s *DeviceState) checkMemoryLimitsSupport() error {
 	var uuids []string
 	for _, allocatable := range s.allocatable {
@@ -282,12 +281,21 @@ func (s *DeviceState) checkMemoryLimitsSupport() error {
 	}
 	slices.Sort(uuids)
 
-	err := memlimit.CheckSupport(s.memoryLimits.driver, s.memoryLimits.cgroupRoot, uuids)
-	switch {
-	case err == nil:
-		s.memoryLimits.supported.Store(true)
-	case errors.Is(err, memlimit.ErrNotSupported):
-		s.memoryLimits.supported.Store(false)
+	if err := s.memoryLimits.checkSupport(uuids); err != nil {
+		return err
+	}
+	s.memoryLimits.supported.Store(true)
+	return nil
+}
+
+// checkSupport returns an error if limits cannot be enforced for some of the GPUs.
+//
+// Only a lack of support changes [memoryLimits.supported]. Other errors may be
+// temporary: NVML also fails while the NVIDIA driver is being replaced.
+func (m *memoryLimits) checkSupport(gpuUUIDs []string) error {
+	err := memlimit.CheckSupport(m.driver, m.cgroupRoot, gpuUUIDs)
+	if errors.Is(err, memlimit.ErrNotSupported) {
+		m.supported.Store(false)
 	}
 	return err
 }
@@ -351,7 +359,9 @@ func (s *DeviceState) preparedMemoryGrants(checkpoint *Checkpoint, exclude strin
 		status := prepared.Status
 
 		// The kubelet does not ask to prepare a claim again when another pod
-		// starts to use it, so the checkpoint may not know all of them.
+		// starts to use it, so the checkpoint may not know all of them. The
+		// claim may in turn not list a pod anymore that was deleted by force, and
+		// whose containers are still running.
 		namespace := ""
 		claim, err := s.memoryLimits.getClaim(claimUID)
 		if err != nil {
@@ -359,7 +369,7 @@ func (s *DeviceState) preparedMemoryGrants(checkpoint *Checkpoint, exclude strin
 		}
 		if claim != nil {
 			namespace = claim.Namespace
-			status.ReservedFor = claim.Status.ReservedFor
+			status.ReservedFor = mergeConsumers(status.ReservedFor, claim.Status.ReservedFor)
 		}
 		abandoned := claim == nil && s.memoryLimits.isAbandoned(status.ReservedFor)
 
@@ -382,6 +392,16 @@ func (s *DeviceState) preparedMemoryGrants(checkpoint *Checkpoint, exclude strin
 		}
 	}
 	return grants, nil
+}
+
+func mergeConsumers(a []resourceapi.ResourceClaimConsumerReference, b []resourceapi.ResourceClaimConsumerReference) []resourceapi.ResourceClaimConsumerReference {
+	merged := slices.Clone(a)
+	for _, consumer := range b {
+		if !slices.ContainsFunc(merged, func(other resourceapi.ResourceClaimConsumerReference) bool { return other.UID == consumer.UID }) {
+			merged = append(merged, consumer)
+		}
+	}
+	return merged
 }
 
 func (m *memoryLimits) getClaim(uid string) (*resourceapi.ResourceClaim, error) {
@@ -429,7 +449,12 @@ func (s *DeviceState) admitMemory(checkpoint *Checkpoint, claim *resourceapi.Res
 		return err
 	}
 	if m.enforce && len(grants) > 0 {
-		if err := s.checkMemoryLimitsSupport(); err != nil {
+		// Another GPU of this node may be broken.
+		var uuids []string
+		for _, grant := range grants {
+			uuids = append(uuids, grant.GPU.UUID)
+		}
+		if err := m.checkSupport(uuids); err != nil {
 			return fmt.Errorf("GPU memory limits cannot be enforced on this node: %w", err)
 		}
 	}
