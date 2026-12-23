@@ -17,6 +17,8 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -28,10 +30,13 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/version"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/kubernetes/pkg/kubelet/checkpointmanager"
 	cdiapi "tags.cncf.io/container-device-interface/pkg/cdi"
 
 	"github.com/NVIDIA/k8s-dra-driver-gpu/pkg/featuregates"
+	pkgflags "github.com/NVIDIA/k8s-dra-driver-gpu/pkg/flags"
 )
 
 const gib = uint64(1) << 30
@@ -116,20 +121,34 @@ func TestAdvertisedDevices(t *testing.T) {
 	t.Run("by default only the GPUs are advertised", func(t *testing.T) {
 		state := newTestDeviceState(t)
 		require.Equal(t, []resourceapi.Device{
-			state.allocatable["gpu-0"].GetDevice(),
 			state.allocatable["gpu-1"].GetDevice(),
+			state.allocatable["gpu-0"].GetDevice(),
 		}, state.AdvertisedDevices())
+	})
+
+	// The scheduler picks the first device that fits.
+	t.Run("smaller GPUs come first, then sorted by name", func(t *testing.T) {
+		setFeatureGates(t, map[string]bool{"GPUShelves": true})
+		state := newTestDeviceState(t)
+		state.allocatable["gpu-2"] = newTestGpu(2, "GPU-c", 48*gib)
+		state.allocatable["gpu-3"] = newTestGpu(3, "GPU-d", 12*gib)
+		state.allocatable["gpu-4"] = newTestGpu(4, "GPU-e", 24*gib)
+		require.Equal(t, []string{
+			"gpu-1", "gpu-1-view", "gpu-3", "gpu-3-view",
+			"gpu-0", "gpu-0-view", "gpu-4", "gpu-4-view",
+			"gpu-2", "gpu-2-view",
+		}, deviceNames(state.AdvertisedDevices()))
 	})
 
 	t.Run("views are added without changing the GPUs", func(t *testing.T) {
 		setFeatureGates(t, map[string]bool{"GPUShelves": true})
 		state := newTestDeviceState(t)
 		devices := state.AdvertisedDevices()
-		require.Equal(t, []string{"gpu-0", "gpu-0-view", "gpu-1", "gpu-1-view"}, deviceNames(devices))
-		require.Equal(t, state.allocatable["gpu-0"].GetDevice(), devices[0])
-		memory := devices[0].Capacity["memory"].Value
+		require.Equal(t, []string{"gpu-1", "gpu-1-view", "gpu-0", "gpu-0-view"}, deviceNames(devices))
+		require.Equal(t, state.allocatable["gpu-0"].GetDevice(), devices[2])
+		memory := devices[2].Capacity["memory"].Value
 		require.Zero(t, memory.Cmp(resource.MustParse("24Gi")))
-		require.Empty(t, devices[1].Capacity)
+		require.Empty(t, devices[3].Capacity)
 	})
 
 	t.Run("an unhealthy GPU disappears together with its view", func(t *testing.T) {
@@ -143,7 +162,7 @@ func TestAdvertisedDevices(t *testing.T) {
 		setFeatureGates(t, map[string]bool{"GPUShelves": true, "PassthroughSupport": true, "NVMLDeviceHealthCheck": true})
 		state := newTestDeviceState(t)
 		state.allocatable["gpu-vfio-0"] = &AllocatableDevice{Vfio: &VfioDeviceInfo{UUID: "vfio-a"}}
-		require.Equal(t, []string{"gpu-0", "gpu-1", "gpu-vfio-0"}, deviceNames(state.AdvertisedDevices()))
+		require.Equal(t, []string{"gpu-vfio-0", "gpu-1", "gpu-0"}, deviceNames(state.AdvertisedDevices()))
 	})
 }
 
@@ -232,4 +251,37 @@ func TestViewLeavesGpuSettingsAlone(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(output), "GPU-b")
 	require.NotContains(t, string(output), "GPU-a")
+}
+
+// The ID of an MPS control daemon is derived from its devices. If a view next to
+// them changed the ID, the daemon would be left behind.
+func TestUnprepareStopsMpsControlDaemonNextToView(t *testing.T) {
+	setFeatureGates(t, map[string]bool{"GPUShelves": true, "MPSSupport": true})
+
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"kind": "Status", "apiVersion": "v1", "status": "Success"}`))
+	}))
+	defer server.Close()
+	client, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL})
+	require.NoError(t, err)
+
+	state := newTestDeviceState(t)
+	state.mpsManager = NewMpsManager(&Config{
+		flags:      &Flags{namespace: "test", kubeletPluginsDirectoryPath: t.TempDir()},
+		clientsets: pkgflags.ClientSets{Core: client},
+	}, nil, "", "")
+
+	_, err = state.Prepare(t.Context(), newTestClaim("both", "gpu-0-view", "gpu-1"))
+	require.NoError(t, err)
+
+	// What starting the daemon for gpu-1 leaves behind.
+	daemon := state.mpsManager.NewMpsControlDaemon("both", AllocatableDevices{"gpu-1": state.allocatable["gpu-1"]})
+	require.NoError(t, os.MkdirAll(daemon.rootDir, 0o755))
+
+	require.NoError(t, state.Unprepare(t.Context(), "both"))
+	require.Equal(t, []string{"DELETE /apis/apps/v1/namespaces/test/deployments/" + daemon.name}, requests)
+	require.NoDirExists(t, daemon.rootDir)
 }

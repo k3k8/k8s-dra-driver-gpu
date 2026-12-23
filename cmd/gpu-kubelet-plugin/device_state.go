@@ -17,8 +17,10 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -274,13 +276,25 @@ func (s *DeviceState) Unprepare(ctx context.Context, claimUID string) error {
 	return nil
 }
 
-// AdvertisedDevices returns the devices to publish, sorted by name.
+// AdvertisedDevices returns the devices to publish.
+//
+// The scheduler picks the first device that fits, in the order in which they are
+// published. Devices of smaller GPUs come first, to keep the larger GPUs free for
+// those who need them. This is about the memory that the GPU physically has, so
+// that the order does not depend on how much of it is advertised.
 func (s *DeviceState) AdvertisedDevices() []resourceapi.Device {
 	s.Lock()
 	defer s.Unlock()
 
+	allocatables := slices.SortedFunc(maps.Values(s.allocatable), func(a, b *AllocatableDevice) int {
+		return cmp.Or(
+			cmp.Compare(a.PhysicalMemoryBytes(), b.PhysicalMemoryBytes()),
+			strings.Compare(a.CanonicalName(), b.CanonicalName()),
+		)
+	})
+
 	var devices []resourceapi.Device
-	for _, allocatable := range s.allocatable {
+	for _, allocatable := range allocatables {
 		// VFIO devices have no health status.
 		if featuregates.Enabled(featuregates.NVMLDeviceHealthCheck) && allocatable.Type() != VfioDeviceType && !allocatable.IsHealthy() {
 			klog.Warningf("Device: %s is unhealthy, not adding it to ResourceSlice", allocatable.UUID())
@@ -292,9 +306,6 @@ func (s *DeviceState) AdvertisedDevices() []resourceapi.Device {
 			devices = append(devices, shelf.View(device))
 		}
 	}
-	slices.SortFunc(devices, func(a, b resourceapi.Device) int {
-		return strings.Compare(a.Name, b.Name)
-	})
 	return devices
 }
 
@@ -543,8 +554,9 @@ func (s *DeviceState) unprepareDevices(ctx context.Context, claimUID string, dev
 		}
 
 		// Stop any MPS control daemons started for each group of prepared devices.
+		// Their ID depends on the devices, and never covers a view.
 		if featuregates.Enabled(featuregates.MPSSupport) {
-			mpsControlDaemon := s.mpsManager.NewMpsControlDaemon(claimUID, group)
+			mpsControlDaemon := s.mpsManager.NewMpsControlDaemon(claimUID, group.Devices.WithoutViews())
 			if err := mpsControlDaemon.Stop(ctx); err != nil {
 				return fmt.Errorf("error stopping MPS control daemon: %w", err)
 			}
