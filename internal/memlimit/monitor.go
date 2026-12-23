@@ -21,8 +21,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -44,6 +42,9 @@ type Usage struct {
 // Limits gives access to the memory limits of the NVIDIA driver.
 type Limits interface {
 	Get(gpuUUID string, cgroup string) (Usage, error)
+	// Set returns [ErrRefused] if the cgroup uses more than limitBytes. The
+	// previous limit then stays in place.
+	Set(gpuUUID string, cgroup string, limitBytes uint64) error
 }
 
 // Driver is the NVIDIA driver.
@@ -106,7 +107,7 @@ func (e Event) String() string {
 	case EventShared:
 		var names []string
 		for _, p := range e.Grant.Pods {
-			names = append(names, p.Name)
+			names = append(names, p.String())
 		}
 		return fmt.Sprintf("claim %s is shared by the pods %s: each of them may use %d bytes of GPU %s, together they may exceed what the claim accounts for",
 			e.Grant.ClaimUID, strings.Join(names, ", "), e.Grant.Bytes, e.Grant.GPU.UUID)
@@ -155,7 +156,8 @@ func (m *Monitor) Observe(grants []Grant) []Event {
 	}
 	for _, key := range sortedKeys(limits) {
 		pod, ok := m.pods[key]
-		if ok && pod.limit == limits[key] {
+		if ok && pod.limit.Bytes == limits[key].Bytes && pod.limit.Unlimited == limits[key].Unlimited {
+			pod.limit = limits[key]
 			continue
 		}
 		if !ok {
@@ -184,7 +186,7 @@ func (m *Monitor) observeShared(grants []Grant) []Event {
 	var events []Event
 	shared := make(map[string]int)
 	for _, grant := range grants {
-		if len(grant.Pods) < 2 || grant.Unlimited || grant.Bytes == 0 {
+		if len(grant.Pods) < 2 || grant.Unlimited || grant.Bytes == 0 || grant.Borrower != "" {
 			continue
 		}
 		id := grant.ClaimUID + "/" + grant.GPU.UUID
@@ -202,7 +204,7 @@ func (m *Monitor) observeUsage() ([]Event, error) {
 		// Do not wake up the GPUs for nothing.
 		return nil, nil
 	}
-	if err := checkCgroupRoot(m.cgroupRoot); err != nil {
+	if _, err := podsCgroup(m.cgroupRoot); err != nil {
 		return nil, err
 	}
 
@@ -239,19 +241,6 @@ func (m *Monitor) observeUsage() ([]Event, error) {
 		return errors.Join(errs...)
 	})
 	return events, err
-}
-
-// checkCgroupRoot tells a misconfiguration from pods that are not running.
-func checkCgroupRoot(root string) error {
-	if _, err := os.Stat(filepath.Join(root, "cgroup.controllers")); err != nil {
-		return fmt.Errorf("%s is not a cgroup v2 hierarchy: %w", root, err)
-	}
-	for _, name := range []string{"kubepods.slice", "kubepods"} {
-		if _, err := os.Stat(filepath.Join(root, name)); err == nil {
-			return nil
-		}
-	}
-	return fmt.Errorf("no cgroups of pods in %s: it must be the cgroup hierarchy of the host", root)
 }
 
 func sortedKeys[V any](m map[Key]V) []Key {

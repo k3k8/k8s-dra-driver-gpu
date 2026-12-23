@@ -270,6 +270,10 @@ spec:
         {{- if .Values.featureGates.GPUMemoryLimits }}
         - name: GPU_MEMORY_LIMITS_INTERVAL
           value: {{ .Values.gpuMemoryLimits.interval | quote }}
+        - name: GPU_MEMORY_LIMITS_MODE
+          value: {{ .Values.gpuMemoryLimits.mode | quote }}
+        - name: GPU_LEDGER_NAMESPACE
+          value: {{ .Values.gpuLedgerNamespace | quote }}
         {{- end }}
         {{- with .Values.kubeletPlugin.containers.gpus.env }}
         {{- toYaml . | nindent 8 }}
@@ -286,10 +290,11 @@ spec:
           mountPath: /driver-root
           mountPropagation: HostToContainer
         {{- if .Values.featureGates.GPUMemoryLimits }}
-        # The NVIDIA driver identifies cgroups by their path on the host.
+        # The NVIDIA driver identifies cgroups by their path on the host. This is
+        # writable in any mode: a node may override it, and going back to "Log"
+        # lifts limits.
         - name: host-cgroup
           mountPath: /sys/fs/cgroup
-          readOnly: true
         {{- end }}
         {{- if and .Values.featureGates (and (hasKey .Values.featureGates "PassthroughSupport") .Values.featureGates.PassthroughSupport) }}
         - name: host-root

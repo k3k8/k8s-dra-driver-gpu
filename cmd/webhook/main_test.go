@@ -87,6 +87,26 @@ func TestResourceClaimValidatingWebhook(t *testing.T) {
 			),
 			expectedAllowed: true,
 		},
+		"GpuConfig that lends memory in ResourceClaim": {
+			admissionReview: admissionReviewWithObject(
+				resourceClaimWithGpuConfigs(
+					resourceClaimResourceV1,
+					&configapi.GpuConfig{LendTo: &configapi.GpuLendTo{PodUID: "aaaaaaaa-0000-4000-8000-000000000001"}},
+				),
+			),
+			expectedAllowed: true,
+		},
+		"GpuConfigs that lend memory to nobody in ResourceClaim": {
+			admissionReview: admissionReviewWithObject(
+				resourceClaimWithGpuConfigs(
+					resourceClaimResourceV1,
+					&configapi.GpuConfig{LendTo: &configapi.GpuLendTo{}},
+					&configapi.GpuConfig{LendTo: &configapi.GpuLendTo{PodUID: "../aaaaaaaa-0000-4000-8000-000000000001"}},
+				),
+			),
+			expectedAllowed: false,
+			expectedMessage: `2 configs failed to validate: object at spec.devices.config[0].opaque.parameters is invalid: lendTo.podUID is not the UID of a pod: ""; object at spec.devices.config[1].opaque.parameters is invalid: lendTo.podUID is not the UID of a pod: "../aaaaaaaa-0000-4000-8000-000000000001"`,
+		},
 		"invalid GpuConfigs in ResourceClaim": {
 			featureGates: map[string]bool{
 				string(featuregates.TimeSlicingSettings): true,

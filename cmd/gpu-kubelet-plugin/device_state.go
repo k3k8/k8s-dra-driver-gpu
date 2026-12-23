@@ -55,6 +55,8 @@ type DeviceState struct {
 	vfioPciManager *VfioPciManager
 	allocatable    AllocatableDevices
 	config         *Config
+	// memoryLimits is nil if the feature gate is disabled.
+	memoryLimits *memoryLimits
 
 	nvdevlib          *deviceLib
 	checkpointManager checkpointmanager.CheckpointManager
@@ -130,6 +132,18 @@ func NewDeviceState(ctx context.Context, config *Config) (*DeviceState, error) {
 	}
 	state.allocatable = allocatable
 
+	if featuregates.Enabled(featuregates.GPUMemoryLimits) {
+		state.memoryLimits, err = newMemoryLimits(ctx, config, nvdevlib)
+		if err != nil {
+			return nil, fmt.Errorf("unable to set up GPU memory limits: %w", err)
+		}
+		if state.memoryLimits.enforce {
+			if err := state.checkMemoryLimitsSupport(); err != nil {
+				klog.Errorf("GPU memory limits cannot be enforced, no GPUs are advertised: %v", err)
+			}
+		}
+	}
+
 	checkpoints, err := state.checkpointManager.ListCheckpoints()
 	if err != nil {
 		return nil, fmt.Errorf("unable to list checkpoints: %v", err)
@@ -170,13 +184,14 @@ func (s *DeviceState) Prepare(ctx context.Context, claim *resourceapi.ResourceCl
 		// Prepare() must be idempotent, as it may be invoked more than once per
 		// claim (and actual device preparation must happen at most once).
 		klog.V(6).Infof("skip prepare: claim %v found in checkpoint", claimUID)
+		if err := s.renewMemory(checkpoint, claim); err != nil {
+			return nil, err
+		}
 		return preparedClaim.PreparedDevices.GetDevices(), nil
 	}
 
-	if featuregates.Enabled(featuregates.GPUMemoryLimits) {
-		if err := s.checkOvercommit(checkpoint, claim); err != nil {
-			klog.Warningf("GPU memory limits (log only): claim %s/%s: %v", claim.Namespace, claim.Name, err)
-		}
+	if err := s.admitMemory(checkpoint, claim); err != nil {
+		return nil, err
 	}
 
 	err = s.updateCheckpoint(func(checkpoint *Checkpoint) {
@@ -204,6 +219,10 @@ func (s *DeviceState) Prepare(ctx context.Context, claim *resourceapi.ResourceCl
 			}
 			s.allocatable.RemoveSiblingDevices(allocatableDevice)
 		}
+	}
+
+	if err := s.grantMemory(checkpoint, claim); err != nil {
+		return nil, err
 	}
 
 	if err := s.cdi.CreateClaimSpecFile(claimUID, preparedDevices); err != nil {
@@ -244,10 +263,14 @@ func (s *DeviceState) Unprepare(ctx context.Context, claimUID string) error {
 		return nil
 	}
 
+	if err := s.withdrawMemory(checkpoint, claimUID); err != nil {
+		return err
+	}
+
 	switch pc.CheckpointState {
 	case ClaimCheckpointStatePrepareStarted:
 		klog.Infof("unprepare noop: claim preparation started but not completed: %v", claimUID)
-		return nil
+		return s.forgetMemory(checkpoint, claimUID)
 	case ClaimCheckpointStatePrepareCompleted:
 		if err := s.unprepareDevices(ctx, claimUID, pc.PreparedDevices); err != nil {
 			return fmt.Errorf("unprepare devices failed: %w", err)
@@ -279,7 +302,7 @@ func (s *DeviceState) Unprepare(ctx context.Context, claimUID string) error {
 		return fmt.Errorf("unable to sync to checkpoint: %v", err)
 	}
 
-	return nil
+	return s.forgetMemory(nil, claimUID)
 }
 
 // AdvertisedDevices returns the devices to publish.
@@ -301,6 +324,9 @@ func (s *DeviceState) AdvertisedDevices() []resourceapi.Device {
 
 	var devices []resourceapi.Device
 	for _, allocatable := range allocatables {
+		if allocatable.Type() == GpuDeviceType && !s.memoryLimits.usable() {
+			continue
+		}
 		// VFIO devices have no health status.
 		if featuregates.Enabled(featuregates.NVMLDeviceHealthCheck) && allocatable.Type() != VfioDeviceType && !allocatable.IsHealthy() {
 			klog.Warningf("Device: %s is unhealthy, not adding it to ResourceSlice", allocatable.UUID())
@@ -383,6 +409,11 @@ func (s *DeviceState) prepareDevices(ctx context.Context, claim *resourceapi.Res
 	)
 	if err != nil {
 		return nil, fmt.Errorf("error getting opaque device configs: %v", err)
+	}
+	for _, c := range configs {
+		if gpuConfig, ok := c.Config.(*configapi.GpuConfig); ok && gpuConfig.LendTo != nil && s.memoryLimits == nil {
+			return nil, fmt.Errorf("lending GPU memory requires the feature gate %s", featuregates.GPUMemoryLimits)
+		}
 	}
 
 	// Add the default GPU and MIG device Configs to the front of the config

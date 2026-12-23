@@ -56,6 +56,10 @@
 {{- fail $error }}
 {{- end }}
 
+{{- if not (has .Values.gpuMemoryLimits.mode (list "Log" "Enforce")) }}
+{{- fail (printf "\ngpuMemoryLimits.mode must be 'Log' or 'Enforce', not '%v'." .Values.gpuMemoryLimits.mode) }}
+{{- end }}
+
 {{- if .Values.webhook.enabled }}
 {{- if not .Values.webhook.tls }}
 {{- $error := "" }}

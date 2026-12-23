@@ -50,7 +50,8 @@ const (
 	GPUShelves featuregate.Feature = "GPUShelves"
 
 	// GPUMemoryLimits compares the GPU memory that a pod uses with the amount
-	// that its claims account for. For now, the result is only logged.
+	// that its claims account for. Whether this is only logged or also enforced
+	// is a setting of the GPU kubelet plugin.
 	GPUMemoryLimits featuregate.Feature = "GPUMemoryLimits"
 )
 

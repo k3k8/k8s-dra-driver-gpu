@@ -38,27 +38,47 @@ type GPU struct {
 
 // Pod is a pod that may use the devices of a claim.
 type Pod struct {
-	Name string
-	UID  string
+	// Namespace is empty if it is not known.
+	Namespace string
+	Name      string
+	UID       string
+}
+
+func (p Pod) String() string {
+	if p.Namespace == "" {
+		return p.Name
+	}
+	return p.Namespace + "/" + p.Name
 }
 
 // Grant is the permission to use some memory of one GPU, given by one claim.
 type Grant struct {
 	ClaimUID string
 	GPU      GPU
-	// Pods share the claim. Each of them may use up to Bytes.
+	// Pods share the claim. Each of them may use up to Bytes, unless the memory
+	// is lent to someone else.
 	Pods  []Pod
 	Bytes uint64
+	// Borrower is the UID of the pod that the memory is lent to, if any. The pods
+	// of the claim then may not use it themselves: they only make the scheduler
+	// account for it.
+	Borrower string
 	// Unlimited is set for claims with admin access. They exist for monitoring
 	// and maintenance, and the scheduler does not account for them.
 	Unlimited bool
+	// Enforced is set for claims that were prepared while limits were enforced.
+	Enforced bool
+	// Withdrawn is set for claims that no longer entitle anyone to use the
+	// memory. It is still accounted for, because it may still be in use.
+	Withdrawn bool
 }
 
 // Grants returns the grants given by a claim.
 //
 // lookup returns the full GPU behind a device of the claim, also if that device
 // is a view. It returns false for devices that memory limits do not apply to.
-func Grants(claimUID string, status *resourceapi.ResourceClaimStatus, driverName string, lookup func(device string) (GPU, bool)) []Grant {
+// borrowerOf returns who the memory allocated for a request is lent to, if anyone.
+func Grants(claimUID string, namespace string, status *resourceapi.ResourceClaimStatus, driverName string, lookup func(device string) (GPU, bool), borrowerOf func(request string) string) []Grant {
 	if status.Allocation == nil {
 		return nil
 	}
@@ -66,7 +86,7 @@ func Grants(claimUID string, status *resourceapi.ResourceClaimStatus, driverName
 	var pods []Pod
 	for _, consumer := range status.ReservedFor {
 		if consumer.APIGroup == "" && consumer.Resource == "pods" {
-			pods = append(pods, Pod{Name: consumer.Name, UID: string(consumer.UID)})
+			pods = append(pods, Pod{Namespace: namespace, Name: consumer.Name, UID: string(consumer.UID)})
 		}
 	}
 
@@ -84,6 +104,7 @@ func Grants(claimUID string, status *resourceapi.ResourceClaimStatus, driverName
 			GPU:       gpu,
 			Pods:      pods,
 			Bytes:     grantedBytes(result, driverName, gpu),
+			Borrower:  borrowerOf(result.Request),
 			Unlimited: result.AdminAccess != nil && *result.AdminAccess,
 		})
 	}
@@ -115,6 +136,12 @@ type Limit struct {
 	Bytes   uint64
 	// Unlimited is set if any claim of the pod gives admin access to the GPU.
 	Unlimited bool
+	// Whole is set if the pod may use all memory of the GPU.
+	Whole bool
+	// Enforced is set if all claims of the pod were prepared while limits were
+	// enforced. Any other pod may have been started without limits, and must not
+	// be surprised by one.
+	Enforced bool
 }
 
 func (l Limit) String() string {
@@ -126,20 +153,45 @@ func (l Limit) String() string {
 
 // PodLimits adds up the grants of each pod on each GPU. The result never exceeds
 // the memory of the GPU: the driver refuses such a limit.
+//
+// Only pods that have a claim for a GPU get a limit for it. Lending memory to any
+// other pod has no effect, as it cannot see the GPU.
 func PodLimits(grants []Grant) map[Key]Limit {
 	limits := make(map[Key]Limit)
+	notEnforced := make(map[string]bool)
+	add := func(key Key, grant Grant) {
+		limit := limits[key]
+		if grant.Unlimited {
+			limit.Unlimited = true
+		} else {
+			limit.Bytes = min(limit.Bytes+grant.Bytes, grant.GPU.MemoryBytes)
+		}
+		limit.Whole = limit.Bytes >= grant.GPU.MemoryBytes
+		limits[key] = limit
+	}
+
 	for _, grant := range grants {
+		if grant.Withdrawn || grant.Borrower != "" {
+			grant.Bytes, grant.Unlimited = 0, false
+		}
 		for _, pod := range grant.Pods {
 			key := Key{PodUID: pod.UID, GPUUUID: grant.GPU.UUID}
+			add(key, grant)
 			limit := limits[key]
-			limit.PodName = pod.Name
-			if grant.Unlimited {
-				limit.Unlimited = true
-			} else {
-				limit.Bytes = min(limit.Bytes+grant.Bytes, grant.GPU.MemoryBytes)
-			}
+			limit.PodName = pod.String()
 			limits[key] = limit
+			notEnforced[pod.UID] = notEnforced[pod.UID] || !grant.Enforced
 		}
+	}
+	for _, grant := range grants {
+		key := Key{PodUID: grant.Borrower, GPUUUID: grant.GPU.UUID}
+		if _, ok := limits[key]; ok && !grant.Withdrawn {
+			add(key, grant)
+		}
+	}
+	for key, limit := range limits {
+		limit.Enforced = !notEnforced[key.PodUID]
+		limits[key] = limit
 	}
 	return limits
 }

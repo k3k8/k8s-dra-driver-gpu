@@ -28,10 +28,16 @@ import (
 
 // fakeDriver reports usage by pod cgroup and GPU.
 type fakeDriver struct {
-	err   error
-	used  map[string]uint64
-	errs  map[string]error
-	calls int
+	err    error
+	used   map[string]uint64
+	errs   map[string]error
+	calls  int
+	limits map[string]uint64
+	sets   []string
+	// onSet is called before a limit is set.
+	onSet func(id string)
+	// round returns what becomes of a limit.
+	round func(uint64) uint64
 }
 
 func (d *fakeDriver) WithLimits(fn func(Limits) error) error {
@@ -44,7 +50,30 @@ func (d *fakeDriver) WithLimits(fn func(Limits) error) error {
 
 func (d *fakeDriver) Get(gpuUUID string, cgroup string) (Usage, error) {
 	id := filepath.Base(cgroup) + " " + gpuUUID
-	return Usage{UsedBytes: d.used[id], LimitBytes: NoLimit}, d.errs[id]
+	limit, ok := d.limits[id]
+	if !ok {
+		limit = NoLimit
+	}
+	return Usage{UsedBytes: d.used[id], LimitBytes: limit}, d.errs[id]
+}
+
+func (d *fakeDriver) Set(gpuUUID string, cgroup string, limitBytes uint64) error {
+	id := filepath.Base(cgroup) + " " + gpuUUID
+	if d.onSet != nil {
+		d.onSet(id)
+	}
+	if d.used[id] > limitBytes {
+		return fmt.Errorf("%w: test", ErrRefused)
+	}
+	if d.round != nil && limitBytes != NoLimit {
+		limitBytes = d.round(limitBytes)
+	}
+	d.sets = append(d.sets, fmt.Sprintf("%s = %d", id, limitBytes))
+	if d.limits == nil {
+		d.limits = make(map[string]uint64)
+	}
+	d.limits[id] = limitBytes
+	return nil
 }
 
 // newTestRoot returns a cgroup hierarchy with the given running pods.

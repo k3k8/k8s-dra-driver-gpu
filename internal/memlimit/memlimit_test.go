@@ -33,6 +33,7 @@ const (
 
 	podA = "aaaaaaaa-0000-4000-8000-000000000001"
 	podB = "bbbbbbbb-0000-4000-8000-000000000002"
+	podC = "cccccccc-0000-4000-8000-000000000003"
 )
 
 var (
@@ -44,6 +45,8 @@ func lookup(device string) (GPU, bool) {
 	gpu, ok := map[string]GPU{"gpu-0": gpu0, "gpu-0-view": gpu0, "gpu-1": gpu1, "gpu-1-view": gpu1}[device]
 	return gpu, ok
 }
+
+func nobody(string) string { return "" }
 
 func result(device string, memory string) resourceapi.DeviceRequestAllocationResult {
 	r := resourceapi.DeviceRequestAllocationResult{Driver: driver, Device: device}
@@ -61,37 +64,37 @@ func status(results ...resourceapi.DeviceRequestAllocationResult) *resourceapi.R
 }
 
 func TestGrants(t *testing.T) {
-	pods := []Pod{{Name: "a", UID: podA}}
+	pods := []Pod{{Namespace: "test", Name: "a", UID: podA}}
 
 	t.Run("not allocated", func(t *testing.T) {
-		require.Empty(t, Grants("claim", &resourceapi.ResourceClaimStatus{}, driver, lookup))
+		require.Empty(t, Grants("claim", "test", &resourceapi.ResourceClaimStatus{}, driver, lookup, nobody))
 	})
 
 	t.Run("the consumed memory is granted", func(t *testing.T) {
 		require.Equal(t,
 			[]Grant{{ClaimUID: "claim", GPU: gpu0, Pods: pods, Bytes: 6 * gib}},
-			Grants("claim", status(result("gpu-0", "6Gi")), driver, lookup))
+			Grants("claim", "test", status(result("gpu-0", "6Gi")), driver, lookup, nobody))
 	})
 
 	t.Run("the capacity may be qualified with the driver name", func(t *testing.T) {
 		r := result("gpu-0", "")
 		r.ConsumedCapacity = map[resourceapi.QualifiedName]resource.Quantity{driver + "/memory": resource.MustParse("6Gi")}
-		require.Equal(t, 6*gib, Grants("claim", status(r), driver, lookup)[0].Bytes)
+		require.Equal(t, 6*gib, Grants("claim", "test", status(r), driver, lookup, nobody)[0].Bytes)
 	})
 
 	t.Run("a GPU allocated as a whole", func(t *testing.T) {
-		require.Equal(t, 24*gib, Grants("claim", status(result("gpu-0", "")), driver, lookup)[0].Bytes)
+		require.Equal(t, 24*gib, Grants("claim", "test", status(result("gpu-0", "")), driver, lookup, nobody)[0].Bytes)
 	})
 
 	t.Run("a view grants nothing", func(t *testing.T) {
-		grants := Grants("claim", status(result("gpu-0-view", "")), driver, lookup)
+		grants := Grants("claim", "test", status(result("gpu-0-view", "")), driver, lookup, nobody)
 		require.Equal(t, []Grant{{ClaimUID: "claim", GPU: gpu0, Pods: pods, Bytes: 0}}, grants)
 	})
 
 	t.Run("admin access", func(t *testing.T) {
 		r := result("gpu-0", "")
 		r.AdminAccess = ptr.To(true)
-		require.True(t, Grants("claim", status(r), driver, lookup)[0].Unlimited)
+		require.True(t, Grants("claim", "test", status(r), driver, lookup, nobody)[0].Unlimited)
 	})
 
 	t.Run("other drivers, devices and consumers are ignored", func(t *testing.T) {
@@ -101,12 +104,26 @@ func TestGrants(t *testing.T) {
 		s.ReservedFor = append(s.ReservedFor, resourceapi.ResourceClaimConsumerReference{APIGroup: "example.com", Resource: "pods", Name: "x", UID: podB})
 		require.Equal(t,
 			[]Grant{{ClaimUID: "claim", GPU: gpu1, Pods: pods, Bytes: 1 * gib}},
-			Grants("claim", s, driver, lookup))
+			Grants("claim", "test", s, driver, lookup, nobody))
 	})
 }
 
+func TestGrantsLending(t *testing.T) {
+	s := status(result("gpu-0", "6Gi"), result("gpu-1", "2Gi"))
+	s.Allocation.Devices.Results[0].Request = "lent"
+	s.Allocation.Devices.Results[1].Request = "own"
+	grants := Grants("claim", "test", s, driver, lookup, func(request string) string {
+		return map[string]string{"lent": podB}[request]
+	})
+	pods := []Pod{{Namespace: "test", Name: "a", UID: podA}}
+	require.Equal(t, []Grant{
+		{ClaimUID: "claim", GPU: gpu0, Pods: pods, Bytes: 6 * gib, Borrower: podB},
+		{ClaimUID: "claim", GPU: gpu1, Pods: pods, Bytes: 2 * gib},
+	}, grants)
+}
+
 func TestPodLimits(t *testing.T) {
-	a, b := Pod{Name: "a", UID: podA}, Pod{Name: "b", UID: podB}
+	a, b := Pod{Namespace: "x", Name: "a", UID: podA}, Pod{Name: "b", UID: podB}
 	limits := PodLimits([]Grant{
 		{ClaimUID: "1", GPU: gpu0, Pods: []Pod{a}, Bytes: 0},
 		{ClaimUID: "2", GPU: gpu0, Pods: []Pod{a, b}, Bytes: 6 * gib},
@@ -117,11 +134,43 @@ func TestPodLimits(t *testing.T) {
 		{ClaimUID: "7", GPU: gpu1, Pods: nil, Bytes: 1 * gib},
 	})
 	require.Equal(t, map[Key]Limit{
-		{podA, "GPU-a"}: {PodName: "a", Bytes: 8 * gib},
+		{podA, "GPU-a"}: {PodName: "x/a", Bytes: 8 * gib},
 		{podB, "GPU-a"}: {PodName: "b", Bytes: 6 * gib},
-		{podA, "GPU-b"}: {PodName: "a", Bytes: 12 * gib}, // not more than the GPU has
+		{podA, "GPU-b"}: {PodName: "x/a", Bytes: 12 * gib, Whole: true}, // not more than the GPU has
 		{podB, "GPU-b"}: {PodName: "b", Unlimited: true},
 	}, limits)
+}
+
+func TestPodLimitsLending(t *testing.T) {
+	a, b, c := Pod{Name: "a", UID: podA}, Pod{Name: "b", UID: podB}, Pod{Name: "c", UID: podC}
+	view := Grant{ClaimUID: "view", GPU: gpu0, Pods: []Pod{a}, Enforced: true}
+	loan := Grant{ClaimUID: "loan", GPU: gpu0, Pods: []Pod{b}, Bytes: 6 * gib, Borrower: podA, Enforced: true}
+
+	require.Equal(t, map[Key]Limit{
+		{podA, "GPU-a"}: {PodName: "a", Bytes: 6 * gib, Enforced: true},
+		{podB, "GPU-a"}: {PodName: "b", Bytes: 0, Enforced: true},
+	}, PodLimits([]Grant{loan, view}), "only the borrower may use the memory")
+
+	withdrawn := loan
+	withdrawn.Withdrawn = true
+	require.Zero(t, PodLimits([]Grant{view, withdrawn})[Key{podA, "GPU-a"}].Bytes)
+	require.Error(t, CheckOvercommit([]Grant{withdrawn}, []Grant{{ClaimUID: "new", GPU: gpu0, Bytes: 19 * gib}}), "withdrawn memory may still be in use")
+
+	elsewhere := loan
+	elsewhere.Borrower = podC
+	require.NotContains(t, PodLimits([]Grant{view, elsewhere}), Key{podC, "GPU-a"}, "the borrower cannot see the GPU")
+
+	// Being lent memory does not turn a pod from before into one with limits, and
+	// one claim from before is enough to leave a pod alone on all GPUs.
+	old := view
+	old.Enforced = false
+	require.False(t, PodLimits([]Grant{old, loan})[Key{podA, "GPU-a"}].Enforced)
+	limits := PodLimits([]Grant{
+		{ClaimUID: "old", GPU: gpu0, Pods: []Pod{c}, Bytes: 1 * gib},
+		{ClaimUID: "new", GPU: gpu1, Pods: []Pod{c, a}, Bytes: 1 * gib, Enforced: true},
+	})
+	require.False(t, limits[Key{podC, "GPU-b"}].Enforced)
+	require.True(t, limits[Key{podA, "GPU-b"}].Enforced)
 }
 
 func TestCheckOvercommit(t *testing.T) {

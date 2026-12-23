@@ -72,3 +72,18 @@ func PodCgroup(root string, podUID string) (string, error) {
 	}
 	return "", fmt.Errorf("%w: %s", ErrNoPodCgroup, podUID)
 }
+
+// podsCgroup returns the path of the cgroup that contains all pods. It is there as
+// long as the kubelet runs, which tells a misconfiguration from a missing pod.
+func podsCgroup(root string) (string, error) {
+	if _, err := os.Stat(filepath.Join(root, "cgroup.controllers")); err != nil {
+		return "", fmt.Errorf("%s is not a cgroup v2 hierarchy: %w", root, err)
+	}
+	for _, name := range []string{"kubepods.slice", "kubepods"} {
+		path := filepath.Join(root, name)
+		if _, err := os.Stat(path); err == nil {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("no cgroups of pods in %s: it must be the cgroup hierarchy of the host", root)
+}

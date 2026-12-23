@@ -57,6 +57,8 @@ type Flags struct {
 	healthcheckPort               int
 	additionalXidsToIgnore        string
 	memoryLimitsInterval          time.Duration
+	memoryLimitsMode              string
+	ledgerNamespace               string
 }
 
 type Config struct {
@@ -166,6 +168,19 @@ func newApp() *cli.App {
 			Destination: &flags.memoryLimitsInterval,
 			EnvVars:     []string{"GPU_MEMORY_LIMITS_INTERVAL"},
 		},
+		&cli.StringFlag{
+			Name:        "gpu-memory-limits-mode",
+			Usage:       "What to do about pods using more GPU memory than they may: [Log | Enforce]. The label " + MemoryLimitsModeLabel + " of the node takes precedence. Requires the feature gate GPUMemoryLimits.",
+			Value:       MemoryLimitsModeLog,
+			Destination: &flags.memoryLimitsMode,
+			EnvVars:     []string{"GPU_MEMORY_LIMITS_MODE"},
+		},
+		&cli.StringFlag{
+			Name:        "gpu-ledger-namespace",
+			Usage:       "The only namespace whose claims may lend GPU memory to other pods. Nobody may do so if empty.",
+			Destination: &flags.ledgerNamespace,
+			EnvVars:     []string{"GPU_LEDGER_NAMESPACE"},
+		},
 	}
 	cliFlags = append(cliFlags, flags.kubeClientConfig.Flags()...)
 	cliFlags = append(cliFlags, featureGateConfig.Flags()...)
@@ -189,6 +204,9 @@ func newApp() *cli.App {
 		Action: func(c *cli.Context) error {
 			if flags.memoryLimitsInterval < time.Second {
 				return fmt.Errorf("gpu-memory-limits-interval must be at least 1s: %v", flags.memoryLimitsInterval)
+			}
+			if !validMemoryLimitsMode(flags.memoryLimitsMode) {
+				return fmt.Errorf("gpu-memory-limits-mode must be %s or %s: %q", MemoryLimitsModeLog, MemoryLimitsModeEnforce, flags.memoryLimitsMode)
 			}
 
 			clientSets, err := flags.kubeClientConfig.NewClientSets()

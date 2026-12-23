@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	resourceapi "k8s.io/api/resource/v1"
@@ -53,7 +54,10 @@ type driver struct {
 	pulock              *flock.Flock
 	healthcheck         *healthcheck
 	deviceHealthMonitor deviceHealthMonitor
-	wg                  sync.WaitGroup
+	// gpusAdvertised is false if the GPUs were held back when publishing resources,
+	// see memoryLimits.usable().
+	gpusAdvertised atomic.Bool
+	wg             sync.WaitGroup
 }
 
 func NewDriver(ctx context.Context, config *Config) (*driver, error) {
@@ -108,18 +112,18 @@ func NewDriver(ctx context.Context, config *Config) (*driver, error) {
 		}()
 	}
 
-	if featuregates.Enabled(featuregates.GPUMemoryLimits) {
+	if state.memoryLimits != nil {
 		driver.wg.Add(1)
 		go func() {
 			defer driver.wg.Done()
-			driver.monitorMemoryLimits(ctx, config)
+			driver.watchMemoryLimits(ctx, config)
 		}()
 	}
 
 	switch {
-	case viewsEnabled():
+	case viewsEnabled() && !state.memoryLimits.enforced():
 		klog.Warningf("Feature gate %s is enabled: pods with only a view of a GPU are expected not to compute on it, but nothing stops them from doing so", featuregates.GPUShelves)
-	case featuregates.Enabled(featuregates.GPUShelves):
+	case featuregates.Enabled(featuregates.GPUShelves) && !viewsEnabled():
 		klog.Errorf("Feature gate %s has no effect: it cannot be combined with %s", featuregates.GPUShelves, featuregates.PassthroughSupport)
 	}
 
@@ -230,6 +234,8 @@ func (d *driver) nodeUnprepareResource(ctx context.Context, claimNs kubeletplugi
 }
 
 func (d *driver) publishResources(ctx context.Context, config *Config) error {
+	d.gpusAdvertised.Store(d.state.memoryLimits.usable())
+
 	// Enumerate the set of GPU, MIG and VFIO devices and publish them
 	resources := resourceslice.DriverResources{
 		Pools: map[string]resourceslice.Pool{
