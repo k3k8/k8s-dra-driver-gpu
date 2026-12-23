@@ -26,6 +26,8 @@ import (
 type Interface interface {
 	// ComputeDomains returns a ComputeDomainInformer.
 	ComputeDomains() ComputeDomainInformer
+	// GpuReservations returns a GpuReservationInformer.
+	GpuReservations() GpuReservationInformer
 }
 
 type version struct {
@@ -42,4 +44,9 @@ func New(f internalinterfaces.SharedInformerFactory, namespace string, tweakList
 // ComputeDomains returns a ComputeDomainInformer.
 func (v *version) ComputeDomains() ComputeDomainInformer {
 	return &computeDomainInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
+}
+
+// GpuReservations returns a GpuReservationInformer.
+func (v *version) GpuReservations() GpuReservationInformer {
+	return &gpuReservationInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
