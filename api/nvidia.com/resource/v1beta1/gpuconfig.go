@@ -17,7 +17,11 @@
 package v1beta1
 
 import (
+	"fmt"
+	"regexp"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 
 	"github.com/NVIDIA/k8s-dra-driver-gpu/pkg/featuregates"
@@ -29,7 +33,23 @@ import (
 type GpuConfig struct {
 	metav1.TypeMeta `json:",inline"`
 	Sharing         *GpuSharing `json:"sharing,omitempty"`
+
+	// LendTo makes the GPU memory of this claim available to another pod, for as
+	// long as this claim is in use. The pods of this claim cannot use it: they
+	// only make the scheduler account for the memory.
+	//
+	// This is only allowed for claims in the ledger namespace that the driver is
+	// configured with.
+	LendTo *GpuLendTo `json:"lendTo,omitempty"`
 }
+
+// GpuLendTo selects who GPU memory is lent to.
+type GpuLendTo struct {
+	// PodUID is the UID of a pod on the same node, with a claim for the same GPU.
+	PodUID types.UID `json:"podUID"`
+}
+
+var podUIDPattern = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
 // DefaultGpuConfig provides the default GPU configuration.
 func DefaultGpuConfig() *GpuConfig {
@@ -82,6 +102,9 @@ func (c *GpuConfig) Normalize() error {
 
 // Validate ensures that GpuConfig has a valid set of values.
 func (c *GpuConfig) Validate() error {
+	if c.LendTo != nil && !podUIDPattern.MatchString(string(c.LendTo.PodUID)) {
+		return fmt.Errorf("lendTo.podUID is not the UID of a pod: %q", c.LendTo.PodUID)
+	}
 	if c.Sharing == nil {
 		return nil
 	}

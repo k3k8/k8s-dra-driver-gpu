@@ -25,3 +25,11 @@ type ComputeDomainListerExpansion interface{}
 // ComputeDomainNamespaceListerExpansion allows custom methods to be added to
 // ComputeDomainNamespaceLister.
 type ComputeDomainNamespaceListerExpansion interface{}
+
+// GpuReservationListerExpansion allows custom methods to be added to
+// GpuReservationLister.
+type GpuReservationListerExpansion interface{}
+
+// GpuReservationNamespaceListerExpansion allows custom methods to be added to
+// GpuReservationNamespaceLister.
+type GpuReservationNamespaceListerExpansion interface{}

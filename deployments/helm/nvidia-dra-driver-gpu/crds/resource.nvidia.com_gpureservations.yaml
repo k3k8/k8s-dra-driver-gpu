@@ -1,0 +1,129 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.17.1
+  name: gpureservations.resource.nvidia.com
+spec:
+  group: resource.nvidia.com
+  names:
+    kind: GpuReservation
+    listKind: GpuReservationList
+    plural: gpureservations
+    singular: gpureservation
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.nodeName
+      name: Node
+      type: string
+    - jsonPath: .spec.gpuUUID
+      name: GPU
+      type: string
+    - jsonPath: .spec.memory
+      name: Memory
+      type: string
+    - jsonPath: .spec.startAt
+      name: Start
+      type: string
+    - jsonPath: .spec.endAt
+      name: End
+      type: string
+    name: v1beta1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          GpuReservation keeps memory of a GPU free for a period of time.
+
+          The memory is advertised as a device of its own, whose "reservation" attribute is
+          the name of the GpuReservation. Only claims in the namespace of the GpuReservation
+          can use this device.
+
+          This only affects new claims: whoever already uses the GPU can go on. Deleting a
+          GpuReservation makes the memory available to everyone, except for what is still
+          in use.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: GpuReservationSpec provides the spec for a GpuReservation.
+            properties:
+              endAt:
+                description: |-
+                  EndAt is when the memory becomes available to everyone again, except for what
+                  is still in use.
+                format: date-time
+                type: string
+              gpuUUID:
+                description: GpuUUID identifies the GPU, like the "uuid" attribute
+                  of its device.
+                minLength: 1
+                type: string
+              hideAt:
+                description: |-
+                  HideAt is when the memory stops being available to new claims of others.
+                  Claims are never revoked. The earlier this is, the more likely the memory is
+                  free when the reservation starts.
+                format: date-time
+                type: string
+              memory:
+                anyOf:
+                - type: integer
+                - type: string
+                description: |-
+                  Memory is how much memory of the GPU is reserved. More than what the GPU has
+                  reserves all of it.
+                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                x-kubernetes-int-or-string: true
+              nodeName:
+                description: NodeName is the name of the node that has the GPU.
+                minLength: 1
+                type: string
+              startAt:
+                description: |-
+                  StartAt is when the memory is needed. If reservations overlap, those that
+                  start first get memory first. Reservations that do not overlap can share the
+                  same memory.
+                format: date-time
+                type: string
+            required:
+            - endAt
+            - gpuUUID
+            - hideAt
+            - memory
+            - nodeName
+            - startAt
+            type: object
+            x-kubernetes-validations:
+            - message: hideAt must not be after startAt
+              rule: self.hideAt <= self.startAt
+            - message: endAt must be after startAt
+              rule: self.startAt < self.endAt
+            - message: memory must be greater than zero
+              rule: quantity(string(self.memory)).isGreaterThan(quantity('0'))
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: the name must not have more than 40 characters, and must not contain
+            dots
+          rule: size(self.metadata.name) <= 40 && !self.metadata.name.contains('.')
+    served: true
+    storage: true
+    subresources: {}

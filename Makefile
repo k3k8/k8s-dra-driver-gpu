@@ -31,7 +31,7 @@ CMDS := $(patsubst ./cmd/%/,%,$(sort $(dir $(wildcard ./cmd/*/))))
 CMD_TARGETS := $(patsubst %,cmd-%, $(CMDS))
 
 CHECK_TARGETS := golangci-lint check-generate
-MAKE_TARGETS := binaries build build-image check fmt lint-internal test examples cmds coverage generate vendor check-modules $(CHECK_TARGETS)
+MAKE_TARGETS := binaries build build-image check fmt lint-internal test test-scheduler examples cmds coverage generate vendor check-modules $(CHECK_TARGETS)
 
 TARGETS := $(MAKE_TARGETS) $(CMD_TARGETS)
 
@@ -96,6 +96,11 @@ test: build cmds
 	go test -race -cover -v -coverprofile=$(COVERAGE_FILE) \
 		-ldflags "-X $(CLI_VERSION_PACKAGE).version=$(CLI_VERSION)" \
 		$(MODULE)/...
+
+# The allocator of the scheduler comes from a newer version of Kubernetes than the
+# vendored one, so this downloads modules.
+test-scheduler:
+	cd tests/scheduler && go test -race ./...
 
 coverage: test
 	cat $(COVERAGE_FILE) | grep -v "_mock.go" > $(COVERAGE_FILE).no-mocks
