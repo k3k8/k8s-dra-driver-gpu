@@ -189,6 +189,12 @@ type syncedInformer struct{ cache.SharedIndexInformer }
 
 func (syncedInformer) HasSynced() bool { return true }
 
+// newSyncedClaimInformer returns an informer that only knows what is added to its
+// indexer.
+func newSyncedClaimInformer() cache.SharedIndexInformer {
+	return syncedInformer{newClaimInformer(draclient.New(kubernetes.NewForConfigOrDie(&rest.Config{})))}
+}
+
 // limitsTest is a node on which limits are enforced.
 type limitsTest struct {
 	*testing.T
@@ -208,7 +214,7 @@ func newLimitsTest(t *testing.T) *limitsTest {
 		cgroupRoot:         root,
 		enforce:            true,
 		ledgerNamespace:    "ledger",
-		claims:             syncedInformer{newClaimInformer(draclient.New(kubernetes.NewForConfigOrDie(&rest.Config{})))},
+		claims:             newSyncedClaimInformer(),
 		enforcedClaimsPath: filepath.Join(t.TempDir(), enforcedClaimsFileName),
 	}
 	return &limitsTest{T: t, DeviceState: state, driver: driver}
@@ -676,14 +682,14 @@ func TestMemoryLimitsMode(t *testing.T) {
 		label = tc.label
 		config := &Config{
 			flags:      &Flags{nodeName: "node-a", memoryLimitsMode: tc.mode, kubeletPluginsDirectoryPath: t.TempDir()},
-			clientsets: pkgflags.ClientSets{Core: client, Resource: draclient.New(client)},
+			clientsets: pkgflags.ClientSets{Core: client},
 		}
-		limits, err := newMemoryLimits(t.Context(), config, nil)
+		limits, err := newMemoryLimits(t.Context(), config, nil, nil)
 		require.NoError(t, err)
 		require.Equal(t, tc.enforce, limits.enforce, "%+v", tc)
 
 		label = "unavailable"
-		_, err = newMemoryLimits(t.Context(), config, nil)
+		_, err = newMemoryLimits(t.Context(), config, nil, nil)
 		require.Error(t, err, "the mode of the node must not be guessed")
 	}
 }

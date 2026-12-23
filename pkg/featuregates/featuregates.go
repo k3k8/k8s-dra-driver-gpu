@@ -53,6 +53,11 @@ const (
 	// that its claims account for. Whether this is only logged or also enforced
 	// is a setting of the GPU kubelet plugin.
 	GPUMemoryLimits featuregate.Feature = "GPUMemoryLimits"
+
+	// GPUReservations takes memory that is reserved (see GpuReservation) off the
+	// ordinary GPU device, and advertises it as a device of its own. Requires
+	// GPUShelves.
+	GPUReservations featuregate.Feature = "GPUReservations"
 )
 
 // defaultFeatureGates contains the default settings for all project-specific feature gates.
@@ -102,6 +107,13 @@ var defaultFeatureGates = map[featuregate.Feature]featuregate.VersionedSpecs{
 		},
 	},
 	GPUMemoryLimits: {
+		{
+			Default:    false,
+			PreRelease: featuregate.Alpha,
+			Version:    version.MajorMinor(25, 12),
+		},
+	},
+	GPUReservations: {
 		{
 			Default:    false,
 			PreRelease: featuregate.Alpha,

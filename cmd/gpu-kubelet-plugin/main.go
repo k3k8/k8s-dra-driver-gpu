@@ -34,6 +34,7 @@ import (
 
 	"github.com/NVIDIA/k8s-dra-driver-gpu/internal/common"
 	"github.com/NVIDIA/k8s-dra-driver-gpu/internal/info"
+	"github.com/NVIDIA/k8s-dra-driver-gpu/pkg/featuregates"
 	pkgflags "github.com/NVIDIA/k8s-dra-driver-gpu/pkg/flags"
 )
 
@@ -177,7 +178,7 @@ func newApp() *cli.App {
 		},
 		&cli.StringFlag{
 			Name:        "gpu-ledger-namespace",
-			Usage:       "The only namespace whose claims may lend GPU memory to other pods. Nobody may do so if empty.",
+			Usage:       "The only namespace whose claims may lend GPU memory to other pods or use reserved memory, and whose GpuReservations apply. Nobody may do so if empty.",
 			Destination: &flags.ledgerNamespace,
 			EnvVars:     []string{"GPU_LEDGER_NAMESPACE"},
 		},
@@ -207,6 +208,14 @@ func newApp() *cli.App {
 			}
 			if !validMemoryLimitsMode(flags.memoryLimitsMode) {
 				return fmt.Errorf("gpu-memory-limits-mode must be %s or %s: %q", MemoryLimitsModeLog, MemoryLimitsModeEnforce, flags.memoryLimitsMode)
+			}
+			if featuregates.Enabled(featuregates.GPUReservations) {
+				if !viewsEnabled() {
+					return fmt.Errorf("feature gate %s requires %s, and cannot be combined with %s", featuregates.GPUReservations, featuregates.GPUShelves, featuregates.PassthroughSupport)
+				}
+				if flags.ledgerNamespace == "" {
+					return fmt.Errorf("feature gate %s requires gpu-ledger-namespace", featuregates.GPUReservations)
+				}
 			}
 
 			clientSets, err := flags.kubeClientConfig.NewClientSets()

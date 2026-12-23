@@ -27,6 +27,7 @@ import (
 
 	resourceapi "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/cache"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 	"k8s.io/klog/v2"
 	"k8s.io/kubernetes/pkg/kubelet/checkpointmanager"
@@ -57,6 +58,10 @@ type DeviceState struct {
 	config         *Config
 	// memoryLimits is nil if the feature gate is disabled.
 	memoryLimits *memoryLimits
+	// reservations is nil if the feature gate is disabled.
+	reservations *reservations
+	// claims are all claims in the cluster. It is nil if nothing depends on them.
+	claims cache.SharedIndexInformer
 
 	nvdevlib          *deviceLib
 	checkpointManager checkpointmanager.CheckpointManager
@@ -132,8 +137,14 @@ func NewDeviceState(ctx context.Context, config *Config) (*DeviceState, error) {
 	}
 	state.allocatable = allocatable
 
+	if featuregates.Enabled(featuregates.GPUMemoryLimits) || featuregates.Enabled(featuregates.GPUReservations) {
+		state.claims = newClaimInformer(config.clientsets.Resource)
+	}
+	if featuregates.Enabled(featuregates.GPUReservations) {
+		state.reservations = newReservations(config, state.claims)
+	}
 	if featuregates.Enabled(featuregates.GPUMemoryLimits) {
-		state.memoryLimits, err = newMemoryLimits(ctx, config, nvdevlib)
+		state.memoryLimits, err = newMemoryLimits(ctx, config, nvdevlib, state.claims)
 		if err != nil {
 			return nil, fmt.Errorf("unable to set up GPU memory limits: %w", err)
 		}
@@ -190,6 +201,9 @@ func (s *DeviceState) Prepare(ctx context.Context, claim *resourceapi.ResourceCl
 		return preparedClaim.PreparedDevices.GetDevices(), nil
 	}
 
+	if err := s.checkReservedShelves(claim); err != nil {
+		return nil, err
+	}
 	if err := s.admitMemory(checkpoint, claim); err != nil {
 		return nil, err
 	}
@@ -333,24 +347,27 @@ func (s *DeviceState) AdvertisedDevices() []resourceapi.Device {
 			continue
 		}
 		device := allocatable.GetDevice()
-		devices = append(devices, device)
 		if viewsEnabled() && allocatable.Type() == GpuDeviceType {
-			devices = append(devices, shelf.View(device))
+			devices = append(devices, shelf.Devices(device, s.divideGpu(allocatable.Gpu))...)
+		} else {
+			devices = append(devices, device)
 		}
 	}
 	return devices
 }
 
 // getAllocatable returns the allocatable device behind the advertised device
-// `name`. For a view this is the GPU that the view belongs to.
+// `name`. For the other shelves of a GPU, this is the GPU itself.
 func (s *DeviceState) getAllocatable(name string) (*AllocatableDevice, bool) {
 	if allocatable, ok := s.allocatable[name]; ok {
 		return allocatable, true
 	}
-	if !viewsEnabled() {
-		return nil, false
+	// Memory that was reserved may still be in use after the feature gate was
+	// disabled. It has to be accounted for in any case.
+	gpuName, _, ok := shelf.ParseReservedName(name)
+	if !ok && viewsEnabled() {
+		gpuName, ok = shelf.ParseViewName(name)
 	}
-	gpuName, ok := shelf.ParseViewName(name)
 	if !ok {
 		return nil, false
 	}
@@ -696,7 +713,11 @@ func (s *DeviceState) applySharingConfig(ctx context.Context, config configapi.S
 	// Get the list of allocatable devices this config is being applied over.
 	allocatableDevices := make(AllocatableDevices)
 	for _, r := range results {
-		allocatableDevices[r.Device] = s.allocatable[r.Device]
+		allocatable, ok := s.getAllocatable(r.Device)
+		if !ok {
+			return nil, fmt.Errorf("requested device is not allocatable: %v", r.Device)
+		}
+		allocatableDevices[r.Device] = allocatable
 	}
 
 	// Declare a device group state object to populate.

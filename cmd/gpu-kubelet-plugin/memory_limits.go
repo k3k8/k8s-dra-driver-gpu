@@ -173,7 +173,7 @@ func validMemoryLimitsMode(mode string) bool {
 	return mode == MemoryLimitsModeLog || mode == MemoryLimitsModeEnforce
 }
 
-func newMemoryLimits(ctx context.Context, config *Config, driver memlimit.Driver) (*memoryLimits, error) {
+func newMemoryLimits(ctx context.Context, config *Config, driver memlimit.Driver, claims cache.SharedIndexInformer) (*memoryLimits, error) {
 	// Falling back to the common mode upon an error would lift the limits of a
 	// node that is meant to enforce them.
 	node, err := config.clientsets.Core.CoreV1().Nodes().Get(ctx, config.flags.nodeName, metav1.GetOptions{})
@@ -195,7 +195,7 @@ func newMemoryLimits(ctx context.Context, config *Config, driver memlimit.Driver
 		cgroupRoot:         memlimit.DefaultCgroupRoot,
 		enforce:            mode == MemoryLimitsModeEnforce,
 		ledgerNamespace:    config.flags.ledgerNamespace,
-		claims:             newClaimInformer(config.clientsets.Resource),
+		claims:             claims,
 		enforcedClaimsPath: filepath.Join(config.DriverPluginPath(), enforcedClaimsFileName),
 	}, nil
 }
@@ -741,7 +741,6 @@ func (s *DeviceState) ReconcileMemoryLimits() ([]memlimit.Grant, error) {
 // than they may.
 func (d *driver) watchMemoryLimits(ctx context.Context, config *Config) {
 	m := d.state.memoryLimits
-	go m.claims.RunWithContext(ctx)
 	if !cache.WaitForCacheSync(ctx.Done(), m.claims.HasSynced) {
 		return
 	}

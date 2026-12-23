@@ -272,6 +272,8 @@ spec:
           value: {{ .Values.gpuMemoryLimits.interval | quote }}
         - name: GPU_MEMORY_LIMITS_MODE
           value: {{ .Values.gpuMemoryLimits.mode | quote }}
+        {{- end }}
+        {{- if or .Values.featureGates.GPUMemoryLimits .Values.featureGates.GPUReservations }}
         - name: GPU_LEDGER_NAMESPACE
           value: {{ .Values.gpuLedgerNamespace | quote }}
         {{- end }}

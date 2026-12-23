@@ -56,6 +56,15 @@
 {{- fail $error }}
 {{- end }}
 
+{{- if .Values.featureGates.GPUReservations }}
+{{- if not .Values.featureGates.GPUShelves }}
+{{- fail "\nThe feature gate 'GPUReservations' requires 'GPUShelves'." }}
+{{- end }}
+{{- if not .Values.gpuLedgerNamespace }}
+{{- fail "\nThe feature gate 'GPUReservations' requires 'gpuLedgerNamespace'." }}
+{{- end }}
+{{- end }}
+
 {{- if not (has .Values.gpuMemoryLimits.mode (list "Log" "Enforce")) }}
 {{- fail (printf "\ngpuMemoryLimits.mode must be 'Log' or 'Enforce', not '%v'." .Values.gpuMemoryLimits.mode) }}
 {{- end }}

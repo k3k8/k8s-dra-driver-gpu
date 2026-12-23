@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -47,9 +48,15 @@ type deviceHealthMonitor interface {
 	Unhealthy() <-chan *AllocatableDevice
 }
 
+// pluginHelper is what is used of [kubeletplugin.Helper].
+type pluginHelper interface {
+	PublishResources(context.Context, resourceslice.DriverResources) error
+	Stop()
+}
+
 type driver struct {
 	client              coreclientset.Interface
-	pluginhelper        *kubeletplugin.Helper
+	pluginhelper        pluginHelper
 	state               *DeviceState
 	pulock              *flock.Flock
 	healthcheck         *healthcheck
@@ -57,6 +64,7 @@ type driver struct {
 	// gpusAdvertised is false if the GPUs were held back when publishing resources,
 	// see memoryLimits.usable().
 	gpusAdvertised atomic.Bool
+	publishMutex   sync.Mutex
 	wg             sync.WaitGroup
 }
 
@@ -109,6 +117,18 @@ func NewDriver(ctx context.Context, config *Config) (*driver, error) {
 		go func() {
 			defer driver.wg.Done()
 			driver.deviceHealthEvents(ctx, config)
+		}()
+	}
+
+	if state.claims != nil {
+		go state.claims.RunWithContext(ctx)
+	}
+
+	if state.reservations != nil {
+		driver.wg.Add(1)
+		go func() {
+			defer driver.wg.Done()
+			driver.watchReservations(ctx, config)
 		}()
 	}
 
@@ -234,13 +254,22 @@ func (d *driver) nodeUnprepareResource(ctx context.Context, claimNs kubeletplugi
 }
 
 func (d *driver) publishResources(ctx context.Context, config *Config) error {
+	// Devices must not be replaced by those of an earlier point in time.
+	d.publishMutex.Lock()
+	defer d.publishMutex.Unlock()
+
 	d.gpusAdvertised.Store(d.state.memoryLimits.usable())
+
+	if !d.state.reservations.synced() {
+		klog.Infof("Not publishing resources yet: GPU reservations are not known")
+		return nil
+	}
 
 	// Enumerate the set of GPU, MIG and VFIO devices and publish them
 	resources := resourceslice.DriverResources{
 		Pools: map[string]resourceslice.Pool{
 			config.flags.nodeName: {
-				Slices: []resourceslice.Slice{{Devices: d.state.AdvertisedDevices()}},
+				Slices: poolSlices(d.state.AdvertisedDevices()),
 			},
 		},
 	}
@@ -250,6 +279,19 @@ func (d *driver) publishResources(ctx context.Context, config *Config) error {
 	}
 
 	return nil
+}
+
+// poolSlices distributes devices over as many slices as are needed. The scheduler
+// does not use a pool while only some of its slices are updated.
+func poolSlices(devices []resourceapi.Device) []resourceslice.Slice {
+	if len(devices) == 0 {
+		return []resourceslice.Slice{{}}
+	}
+	var result []resourceslice.Slice
+	for chunk := range slices.Chunk(devices, resourceapi.ResourceSliceMaxDevices) {
+		result = append(result, resourceslice.Slice{Devices: chunk})
+	}
+	return result
 }
 
 func (d *driver) deviceHealthEvents(ctx context.Context, config *Config) {

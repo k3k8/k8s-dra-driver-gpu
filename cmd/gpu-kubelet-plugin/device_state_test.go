@@ -226,17 +226,24 @@ func TestPrepareViewRefused(t *testing.T) {
 	})
 }
 
-// With TimeSlicingSettings, preparing and unpreparing a GPU resets its time
-// slice through nvidia-smi. A view must not do that to pods computing on the GPU.
-func TestViewLeavesGpuSettingsAlone(t *testing.T) {
-	setFeatureGates(t, map[string]bool{"GPUShelves": true, "TimeSlicingSettings": true})
-	state := newTestDeviceState(t)
-
+// fakeNvidiaSMI replaces nvidia-smi for time-slicing settings. It returns the path of
+// a file with the arguments of all calls.
+func fakeNvidiaSMI(t *testing.T, state *DeviceState) string {
+	t.Helper()
 	dir := t.TempDir()
 	calls := filepath.Join(dir, "calls")
 	nvidiaSMI := filepath.Join(dir, "nvidia-smi")
 	require.NoError(t, os.WriteFile(nvidiaSMI, []byte("#!/bin/sh\necho \"$@\" >> "+calls+"\n"), 0o755))
 	state.tsManager = NewTimeSlicingManager(&deviceLib{nvidiaSMIPath: nvidiaSMI})
+	return calls
+}
+
+// With TimeSlicingSettings, preparing and unpreparing a GPU resets its time
+// slice through nvidia-smi. A view must not do that to pods computing on the GPU.
+func TestViewLeavesGpuSettingsAlone(t *testing.T) {
+	setFeatureGates(t, map[string]bool{"GPUShelves": true, "TimeSlicingSettings": true})
+	state := newTestDeviceState(t)
+	calls := fakeNvidiaSMI(t, state)
 
 	_, err := state.Prepare(t.Context(), newTestClaim("view", "gpu-0-view"))
 	require.NoError(t, err)

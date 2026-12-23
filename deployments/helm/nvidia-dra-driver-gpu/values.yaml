@@ -88,6 +88,8 @@ resources:
 #   GPUMemoryLimits: false             # Compare the GPU memory that pods use with what their claims account
 #                                      # for. See gpuMemoryLimits below. Requires cgroup v2, and an NVIDIA
 #                                      # driver with memory limits for cgroups (R615 or later).
+#   GPUReservations: false             # Keep GPU memory free for reservations. See gpuReservations below.
+#                                      # Requires GPUShelves and gpuLedgerNamespace.
 featureGates: {}
 
 # Settings for the feature gate GPUMemoryLimits.
@@ -108,10 +110,32 @@ gpuMemoryLimits:
   # pod already uses.
   interval: 10s
 
+# Settings for the feature gate GPUReservations.
+#
+# A GpuReservation in gpuLedgerNamespace takes memory off a GPU, and advertises it as
+# a device of its own (DeviceClass reserved.gpu.nvidia.com, the attribute
+# "reservation" is the name of the GpuReservation). Only claims in the same namespace
+# can use this device.
+#
+# Reservations only affect new claims. They do not keep running pods from using more
+# memory than they claim, see gpuMemoryLimits for that.
+#
+# Helm installs the CustomResourceDefinition of GpuReservation with a new release, but
+# not when an existing release is upgraded. Apply it from the directory "crds" of this
+# chart before enabling the feature gate: the advertised devices are not updated
+# without it.
+gpuReservations:
+  admissionPolicy:
+    # Refuse claims and claim templates that use reserved.gpu.nvidia.com in other
+    # namespaces. Otherwise, such a claim may be allocated, and take the memory away
+    # from the reservation until its pod is deleted, even though the pod never starts.
+    enabled: false
+
 # The namespace of whoever keeps the ledger of GPU memory. Only claims in this
-# namespace may lend memory to other pods ("lendTo" in GpuConfig). Whoever can create
-# claims there decides how much GPU memory any pod may use. Requires the feature gate
-# GPUMemoryLimits. Nobody may lend memory if empty.
+# namespace may lend memory to other pods ("lendTo" in GpuConfig) or use reserved
+# memory, and only GpuReservations in this namespace apply. Whoever can create claims
+# there decides how much GPU memory any pod may use. Used by the feature gates
+# GPUMemoryLimits and GPUReservations. Nobody may do any of this if empty.
 gpuLedgerNamespace: ""
 
 # Log verbosity for all components. Zero or greater, higher number means higher

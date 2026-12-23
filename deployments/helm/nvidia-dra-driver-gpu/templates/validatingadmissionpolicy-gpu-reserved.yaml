@@ -1,0 +1,41 @@
+{{- if and .Values.resources.gpus.enabled .Values.featureGates.GPUReservations .Values.gpuReservations.admissionPolicy.enabled }}
+{{- $name := printf "reserved-gpus-policy-%s" (include "nvidia-dra-driver-gpu.name" .) }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    # The requests of a claim cannot be changed later.
+    - apiGroups:   ["resource.k8s.io"]
+      apiVersions: [{{ include "nvidia-dra-driver-gpu.resourceApiVersion" . | trim | trimPrefix "resource.k8s.io/" | quote }}]
+      operations:  ["CREATE"]
+      resources:   ["resourceclaims", "resourceclaimtemplates"]
+  matchConditions:
+  - name: isOutsideOfLedger
+    expression: request.namespace != {{ .Values.gpuLedgerNamespace | squote }}
+  variables:
+  - name: claimSpec
+    expression: >-
+      request.resource.resource == "resourceclaimtemplates" ? object.spec.spec : object.spec
+  # In v1beta1, there is no "exactly".
+  validations:
+  - expression: >-
+      !variables.claimSpec.?devices.?requests.orValue([]).exists(r,
+        r.?exactly.?deviceClassName.orValue("") == "reserved.gpu.nvidia.com" ||
+        r.?deviceClassName.orValue("") == "reserved.gpu.nvidia.com" ||
+        r.?firstAvailable.orValue([]).exists(s, s.deviceClassName == "reserved.gpu.nvidia.com"))
+    message: >-
+      only the namespace {{ .Values.gpuLedgerNamespace }} may use the device class reserved.gpu.nvidia.com
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+spec:
+  policyName: {{ $name }}
+  validationActions: [Deny]
+{{- end }}
