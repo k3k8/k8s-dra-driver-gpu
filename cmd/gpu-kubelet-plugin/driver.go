@@ -108,6 +108,14 @@ func NewDriver(ctx context.Context, config *Config) (*driver, error) {
 		}()
 	}
 
+	if featuregates.Enabled(featuregates.GPUMemoryLimits) {
+		driver.wg.Add(1)
+		go func() {
+			defer driver.wg.Done()
+			driver.monitorMemoryLimits(ctx, config)
+		}()
+	}
+
 	switch {
 	case viewsEnabled():
 		klog.Warningf("Feature gate %s is enabled: pods with only a view of a GPU are expected not to compute on it, but nothing stops them from doing so", featuregates.GPUShelves)

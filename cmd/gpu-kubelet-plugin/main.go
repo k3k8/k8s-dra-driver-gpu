@@ -24,6 +24,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/urfave/cli/v2"
 
@@ -55,6 +56,7 @@ type Flags struct {
 	kubeletPluginsDirectoryPath   string
 	healthcheckPort               int
 	additionalXidsToIgnore        string
+	memoryLimitsInterval          time.Duration
 }
 
 type Config struct {
@@ -157,6 +159,13 @@ func newApp() *cli.App {
 			Destination: &flags.additionalXidsToIgnore,
 			EnvVars:     []string{"ADDITIONAL_XIDS_TO_IGNORE"},
 		},
+		&cli.DurationFlag{
+			Name:        "gpu-memory-limits-interval",
+			Usage:       "How often to compare the GPU memory used by pods with what they may use. Requires the feature gate GPUMemoryLimits.",
+			Value:       10 * time.Second,
+			Destination: &flags.memoryLimitsInterval,
+			EnvVars:     []string{"GPU_MEMORY_LIMITS_INTERVAL"},
+		},
 	}
 	cliFlags = append(cliFlags, flags.kubeClientConfig.Flags()...)
 	cliFlags = append(cliFlags, featureGateConfig.Flags()...)
@@ -178,6 +187,10 @@ func newApp() *cli.App {
 			return err
 		},
 		Action: func(c *cli.Context) error {
+			if flags.memoryLimitsInterval < time.Second {
+				return fmt.Errorf("gpu-memory-limits-interval must be at least 1s: %v", flags.memoryLimitsInterval)
+			}
+
 			clientSets, err := flags.kubeClientConfig.NewClientSets()
 			if err != nil {
 				return fmt.Errorf("create client: %w", err)

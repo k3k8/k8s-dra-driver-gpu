@@ -85,7 +85,15 @@ resources:
 #   GPUShelves: false                  # Also advertise each full GPU as a "view" device (DeviceClass
 #                                      # view.gpu.nvidia.com): the GPU is visible to the pod, and no
 #                                      # memory is accounted for. Cannot be combined with PassthroughSupport.
+#   GPUMemoryLimits: false             # Log which pods use more GPU memory than their claims account for.
+#                                      # Nothing is limited yet. Requires cgroup v2, and an NVIDIA driver
+#                                      # with memory limits for cgroups (R615 or later).
 featureGates: {}
+
+# Settings for the feature gate GPUMemoryLimits.
+gpuMemoryLimits:
+  # How often the usage is checked, at least "1s". Usage in between goes unnoticed.
+  interval: 10s
 
 # Log verbosity for all components. Zero or greater, higher number means higher
 # verbosity. Regardless of this setting, messages of type Error, Warning, and

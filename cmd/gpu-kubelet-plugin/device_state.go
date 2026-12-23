@@ -173,6 +173,12 @@ func (s *DeviceState) Prepare(ctx context.Context, claim *resourceapi.ResourceCl
 		return preparedClaim.PreparedDevices.GetDevices(), nil
 	}
 
+	if featuregates.Enabled(featuregates.GPUMemoryLimits) {
+		if err := s.checkOvercommit(checkpoint, claim); err != nil {
+			klog.Warningf("GPU memory limits (log only): claim %s/%s: %v", claim.Namespace, claim.Name, err)
+		}
+	}
+
 	err = s.updateCheckpoint(func(checkpoint *Checkpoint) {
 		checkpoint.V2.PreparedClaims[claimUID] = PreparedClaim{
 			CheckpointState: ClaimCheckpointStatePrepareStarted,
