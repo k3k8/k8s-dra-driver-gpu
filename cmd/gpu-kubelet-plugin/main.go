@@ -24,6 +24,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/urfave/cli/v2"
 
@@ -55,6 +56,9 @@ type Flags struct {
 	kubeletPluginsDirectoryPath   string
 	healthcheckPort               int
 	additionalXidsToIgnore        string
+	memoryLimitsInterval          time.Duration
+	memoryLimitsMode              string
+	ledgerNamespace               string
 }
 
 type Config struct {
@@ -157,6 +161,26 @@ func newApp() *cli.App {
 			Destination: &flags.additionalXidsToIgnore,
 			EnvVars:     []string{"ADDITIONAL_XIDS_TO_IGNORE"},
 		},
+		&cli.DurationFlag{
+			Name:        "gpu-memory-limits-interval",
+			Usage:       "How often to compare the GPU memory used by pods with what they may use. Requires the feature gate GPUMemoryLimits.",
+			Value:       10 * time.Second,
+			Destination: &flags.memoryLimitsInterval,
+			EnvVars:     []string{"GPU_MEMORY_LIMITS_INTERVAL"},
+		},
+		&cli.StringFlag{
+			Name:        "gpu-memory-limits-mode",
+			Usage:       "What to do about pods using more GPU memory than they may: [Log | Enforce]. The label " + MemoryLimitsModeLabel + " of the node takes precedence. Requires the feature gate GPUMemoryLimits.",
+			Value:       MemoryLimitsModeLog,
+			Destination: &flags.memoryLimitsMode,
+			EnvVars:     []string{"GPU_MEMORY_LIMITS_MODE"},
+		},
+		&cli.StringFlag{
+			Name:        "gpu-ledger-namespace",
+			Usage:       "The only namespace whose claims may lend GPU memory to other pods. Nobody may do so if empty.",
+			Destination: &flags.ledgerNamespace,
+			EnvVars:     []string{"GPU_LEDGER_NAMESPACE"},
+		},
 	}
 	cliFlags = append(cliFlags, flags.kubeClientConfig.Flags()...)
 	cliFlags = append(cliFlags, featureGateConfig.Flags()...)
@@ -178,6 +202,13 @@ func newApp() *cli.App {
 			return err
 		},
 		Action: func(c *cli.Context) error {
+			if flags.memoryLimitsInterval < time.Second {
+				return fmt.Errorf("gpu-memory-limits-interval must be at least 1s: %v", flags.memoryLimitsInterval)
+			}
+			if !validMemoryLimitsMode(flags.memoryLimitsMode) {
+				return fmt.Errorf("gpu-memory-limits-mode must be %s or %s: %q", MemoryLimitsModeLog, MemoryLimitsModeEnforce, flags.memoryLimitsMode)
+			}
+
 			clientSets, err := flags.kubeClientConfig.NewClientSets()
 			if err != nil {
 				return fmt.Errorf("create client: %w", err)

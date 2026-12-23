@@ -82,7 +82,37 @@ resources:
 #   LoggingAlphaOptions: false         # Kubernetes logging alpha features
 #   LoggingBetaOptions: true           # Kubernetes logging beta features
 #   NVMLDeviceHealthCheck: false       # GPU Health Checking using NVML
+#   GPUShelves: false                  # Also advertise each full GPU as a "view" device (DeviceClass
+#                                      # view.gpu.nvidia.com): the GPU is visible to the pod, and no
+#                                      # memory is accounted for. Cannot be combined with PassthroughSupport.
+#   GPUMemoryLimits: false             # Compare the GPU memory that pods use with what their claims account
+#                                      # for. See gpuMemoryLimits below. Requires cgroup v2, and an NVIDIA
+#                                      # driver with memory limits for cgroups (R615 or later).
 featureGates: {}
+
+# Settings for the feature gate GPUMemoryLimits.
+gpuMemoryLimits:
+  # - Log: only log which pods use more than they may.
+  # - Enforce: also keep them from doing so. This covers pods that start from then
+  #   on. GPUs of nodes whose NVIDIA driver does not support this are not advertised.
+  #
+  # The label "resource.nvidia.com/gpu-memory-limits-mode" of a node, with the same
+  # values, takes precedence. It is read when the plugin starts.
+  #
+  # To stop enforcing limits, go back to Log before disabling the feature gate, and
+  # wait until the plugin has logged that all limits are lifted. Limits of running
+  # pods stay in place otherwise.
+  mode: Log
+  # How often usage is checked, at least "1s". Usage in between goes unnoticed. This
+  # is also how long a pod may run without a limit if it uses a claim that another
+  # pod already uses.
+  interval: 10s
+
+# The namespace of whoever keeps the ledger of GPU memory. Only claims in this
+# namespace may lend memory to other pods ("lendTo" in GpuConfig). Whoever can create
+# claims there decides how much GPU memory any pod may use. Requires the feature gate
+# GPUMemoryLimits. Nobody may lend memory if empty.
+gpuLedgerNamespace: ""
 
 # Log verbosity for all components. Zero or greater, higher number means higher
 # verbosity. Regardless of this setting, messages of type Error, Warning, and

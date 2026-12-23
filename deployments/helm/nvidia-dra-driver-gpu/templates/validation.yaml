@@ -49,6 +49,17 @@
 {{- fail $error }}
 {{- end }}
 
+{{- if and .Values.featureGates.GPUShelves .Values.featureGates.PassthroughSupport }}
+{{- $error := "" }}
+{{- $error = printf "%s\nThe feature gates 'GPUShelves' and 'PassthroughSupport' cannot be combined." $error }}
+{{- $error = printf "%s\nPlease disable one of them." $error }}
+{{- fail $error }}
+{{- end }}
+
+{{- if not (has .Values.gpuMemoryLimits.mode (list "Log" "Enforce")) }}
+{{- fail (printf "\ngpuMemoryLimits.mode must be 'Log' or 'Enforce', not '%v'." .Values.gpuMemoryLimits.mode) }}
+{{- end }}
+
 {{- if .Values.webhook.enabled }}
 {{- if not .Values.webhook.tls }}
 {{- $error := "" }}

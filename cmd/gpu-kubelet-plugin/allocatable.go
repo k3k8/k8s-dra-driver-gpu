@@ -65,6 +65,19 @@ func (d *AllocatableDevice) GetDevice() resourceapi.Device {
 	panic("unexpected type for AllocatableDevice")
 }
 
+// PhysicalMemoryBytes returns the memory of the physical GPU behind the device.
+func (d *AllocatableDevice) PhysicalMemoryBytes() uint64 {
+	switch d.Type() {
+	case GpuDeviceType:
+		return d.Gpu.memoryBytes
+	case MigDeviceType:
+		return d.Mig.parent.memoryBytes
+	case VfioDeviceType:
+		return d.Vfio.addressableMemoryBytes
+	}
+	panic("unexpected type for AllocatableDevice")
+}
+
 // This concept will have to change for abstract allocatable devices that do not
 // have a UUID before actualization.
 func (d AllocatableDevice) UUID() string {
